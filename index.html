@@ -243,6 +243,30 @@
         </div>
 
         <div class="card">
+          <div class="card-header">
+            <h2>Cloud Sync (Multi-Device)</h2>
+            <button type="button" class="link-btn" id="open-cloud-modal-btn">+ Add Account</button>
+          </div>
+          <p class="helper-text">
+            Choose a cloud account (GitHub Gist, Supabase, or Firebase) to share live data between iPhone &amp; Android.
+          </p>
+          <p class="backup-status-pill" id="cloud-sync-status">Not connected — saved on this device only.</p>
+          <div id="cloud-accounts-list" class="stack-list recurring-list"></div>
+          <div id="cloud-active-controls" class="hidden">
+            <div class="setting-toggles">
+              <label class="toggle-row">
+                <span>Auto-sync changes automatically</span>
+                <input type="checkbox" id="toggle-cloud-autosync" class="switch-input" />
+              </label>
+            </div>
+            <div class="button-stack">
+              <button type="button" class="btn btn-primary" id="cloud-sync-now-btn">Sync Now</button>
+              <button type="button" class="btn btn-secondary" id="cloud-merge-now-btn">Merge Cloud &amp; Device Data</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
           <h2>Privacy &amp; PIN Lock</h2>
           <p class="helper-text" id="pin-status-text">Set a 4-digit PIN to lock the app and hide salary &amp; income.</p>
           <div class="setting-toggles">
@@ -503,6 +527,126 @@
           <button type="submit" class="btn btn-primary">Save Template</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Connect Cloud Account Modal -->
+  <div class="modal-backdrop hidden" id="cloud-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="cloud-modal-title">Connect Cloud Account</h2>
+        <button type="button" class="text-btn" id="close-cloud-modal-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="cloud-form" class="modal-form">
+        <div class="segmented full-width" role="group" aria-label="Cloud provider">
+          <button type="button" class="seg-btn active" data-cloud-provider="github-gist">GitHub Gist</button>
+          <button type="button" class="seg-btn" data-cloud-provider="supabase">Supabase</button>
+          <button type="button" class="seg-btn" data-cloud-provider="firebase">Firebase</button>
+        </div>
+
+        <p class="helper-text" id="cloud-provider-summary"></p>
+
+        <label class="field">
+          <span class="field-label">Account Nickname (optional)</span>
+          <input type="text" id="cloud-label-input" maxlength="32" placeholder="e.g. Personal, Family" />
+        </label>
+
+        <!-- GitHub Gist Fields -->
+        <div id="cloud-fields-github" class="cloud-provider-fields">
+          <label class="field">
+            <span class="field-label">GitHub Personal Access Token (<code>gist</code> scope)</span>
+            <input type="password" id="cloud-gh-token" autocomplete="off" placeholder="ghp_... or github_pat_..." />
+          </label>
+          <label class="field">
+            <span class="field-label">Gist ID (optional — auto-detected if blank)</span>
+            <input type="text" id="cloud-gh-gist-id" autocomplete="off" placeholder="Leave blank to auto-find or create" />
+          </label>
+          <p class="helper-text">
+            Need a token? <a href="https://github.com/settings/tokens/new?scopes=gist&description=RupeeLedger+Cloud+Sync" target="_blank" rel="noopener noreferrer" class="inline-link">Create a GitHub <code>gist</code> token</a> and paste the same token on your other phone.
+          </p>
+        </div>
+
+        <!-- Supabase Fields -->
+        <div id="cloud-fields-supabase" class="cloud-provider-fields hidden">
+          <label class="field">
+            <span class="field-label">Supabase Project URL</span>
+            <input type="text" id="cloud-sb-url" placeholder="https://your-project.supabase.co" />
+          </label>
+          <label class="field">
+            <span class="field-label">Supabase Anon Key</span>
+            <input type="password" id="cloud-sb-key" autocomplete="off" placeholder="eyJ..." />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span class="field-label">Email</span>
+              <input type="text" id="cloud-sb-email" autocomplete="email" placeholder="you@example.com" />
+            </label>
+            <label class="field">
+              <span class="field-label">Password</span>
+              <input type="password" id="cloud-sb-password" autocomplete="current-password" placeholder="Password" />
+            </label>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cloud-sb-signup" />
+            <span>Create new Supabase user (Sign Up)</span>
+          </label>
+          <details class="sql-details">
+            <summary>First-time Supabase table setup (SQL)</summary>
+            <pre class="sql-pre" id="supabase-sql-code"></pre>
+            <button type="button" class="btn btn-outline" id="copy-supabase-sql-btn">Copy SQL</button>
+          </details>
+        </div>
+
+        <!-- Firebase Fields -->
+        <div id="cloud-fields-firebase" class="cloud-provider-fields hidden">
+          <label class="field">
+            <span class="field-label">Firebase Web API Key</span>
+            <input type="password" id="cloud-fb-apikey" autocomplete="off" placeholder="AIza..." />
+          </label>
+          <label class="field">
+            <span class="field-label">Firebase Project ID</span>
+            <input type="text" id="cloud-fb-project" placeholder="my-budget-app" />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span class="field-label">Email</span>
+              <input type="text" id="cloud-fb-email" autocomplete="email" placeholder="you@example.com" />
+            </label>
+            <label class="field">
+              <span class="field-label">Password</span>
+              <input type="password" id="cloud-fb-password" autocomplete="current-password" placeholder="Password" />
+            </label>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cloud-fb-signup" />
+            <span>Create new Firebase user (Sign Up)</span>
+          </label>
+        </div>
+
+        <p class="form-error hidden" id="cloud-form-error"></p>
+
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary" id="cloud-connect-submit-btn">Connect Account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Cloud Sync Conflict Choice Modal -->
+  <div class="modal-backdrop hidden" id="cloud-conflict-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-conflict-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="cloud-conflict-title">Cloud Account Already Has Data</h2>
+        <button type="button" class="text-btn" id="close-cloud-conflict-btn" aria-label="Close">✕</button>
+      </div>
+      <p class="helper-text" id="cloud-conflict-desc">Both this device and your cloud account have entries. Choose how to sync:</p>
+      <div class="button-stack">
+        <button type="button" class="btn btn-primary" id="cloud-choose-merge-btn">Merge Cloud + Device Entries</button>
+        <button type="button" class="btn btn-secondary" id="cloud-choose-pull-btn">Use Cloud Data (Replace Device)</button>
+        <button type="button" class="btn btn-danger-outline" id="cloud-choose-push-btn">Use Device Data (Overwrite Cloud)</button>
+      </div>
     </div>
   </div>
 

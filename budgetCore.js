@@ -399,7 +399,8 @@ export function validateImportData(payload) {
         }, [])
       : [],
     transactions,
-    budgets: { overall: Math.round(overall), yearly: Math.round(yearly), categories }
+    budgets: { overall: Math.round(overall), yearly: Math.round(yearly), categories },
+    updatedAt: Number.isFinite(Number(payload.updatedAt)) ? Number(payload.updatedAt) : 0
   };
 }
 
@@ -742,5 +743,80 @@ export function applyRecurringTemplatesForMonth(
   return {
     created,
     skipped: templates.length - created.length
+  };
+}
+
+/**
+ * Determine whether local or cloud state is newer, or merge both states cleanly.
+ */
+export function decideSyncAction(localState, remoteState) {
+  const localHasData =
+    (localState?.transactions?.length || 0) > 0 ||
+    (localState?.customCategories?.length || 0) > 0 ||
+    (localState?.recurringTemplates?.length || 0) > 0;
+
+  if (!remoteState) {
+    return localHasData ? "push" : "noop";
+  }
+
+  const remoteHasData =
+    (remoteState.transactions?.length || 0) > 0 ||
+    (remoteState.customCategories?.length || 0) > 0 ||
+    (remoteState.recurringTemplates?.length || 0) > 0;
+
+  if (!localHasData && remoteHasData) return "pull";
+  if (localHasData && !remoteHasData) return "push";
+
+  const localTs = Number(localState?.updatedAt) || 0;
+  const remoteTs = Number(remoteState?.updatedAt) || 0;
+  if (remoteTs > localTs) return "pull";
+  if (localTs > remoteTs) return "push";
+  return "noop";
+}
+
+/**
+ * Merge local and remote app states without losing unique transactions, categories, or templates.
+ */
+export function mergeCloudStates(localState, remoteState) {
+  const baseCategories = [...(localState?.customCategories || [])];
+  for (const cat of remoteState?.customCategories || []) {
+    const exists = baseCategories.some(
+      (c) => c.id === cat.id || (c.type === cat.type && c.name.toLowerCase() === cat.name.toLowerCase())
+    );
+    if (!exists) baseCategories.push(cat);
+  }
+
+  const txMerged = mergeTransactions(localState?.transactions || [], remoteState?.transactions || []);
+
+  const templates = [...(localState?.recurringTemplates || [])];
+  const tplSig = (t) => `${t.type}|${t.categoryId}|${t.amount}|${t.dayOfMonth}|${(t.note || "").toLowerCase()}`;
+  const seenTpl = new Set(templates.map(tplSig));
+  for (const tpl of remoteState?.recurringTemplates || []) {
+    const s = tplSig(tpl);
+    if (!seenTpl.has(s)) {
+      seenTpl.add(s);
+      templates.push(tpl);
+    }
+  }
+
+  const localTs = Number(localState?.updatedAt) || 0;
+  const remoteTs = Number(remoteState?.updatedAt) || 0;
+  const newerBudgets = remoteTs > localTs ? remoteState?.budgets : localState?.budgets;
+  const olderBudgets = remoteTs > localTs ? localState?.budgets : remoteState?.budgets;
+  const mergedCategoriesBudget = {
+    ...(olderBudgets?.categories || {}),
+    ...(newerBudgets?.categories || {})
+  };
+
+  return {
+    customCategories: baseCategories,
+    recurringTemplates: templates,
+    transactions: txMerged.transactions,
+    budgets: {
+      overall: Number(newerBudgets?.overall || olderBudgets?.overall || 0),
+      yearly: Number(newerBudgets?.yearly || olderBudgets?.yearly || 0),
+      categories: mergedCategoriesBudget
+    },
+    updatedAt: Math.max(localTs, remoteTs, Date.now())
   };
 }

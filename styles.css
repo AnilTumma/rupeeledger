@@ -1235,3 +1235,94 @@ input[type="text"] {
 .recurring-list {
   margin-top: 12px;
 }
+
+.cloud-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.cloud-account-row.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.cloud-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mini-outline-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cloud-provider-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.checkbox-row input {
+  width: 18px;
+  height: 18px;
+}
+
+.inline-link {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.sql-details {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.sql-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--primary-dark);
+}
+
+.sql-pre {
+  margin: 10px 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #10211d;
+  color: #e6f4f1;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.backup-status-pill.synced {
+  background: var(--income-soft);
+  border-color: #a7f3d0;
+  color: #065f46;
+}

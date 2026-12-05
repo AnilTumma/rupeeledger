@@ -11,6 +11,7 @@ import {
   createRecurringTemplate,
   createTransaction,
   csvToTransactions,
+  decideSyncAction,
   evaluateBudgetProgress,
   filterTransactions,
   formatINR,
@@ -19,12 +20,14 @@ import {
   getMonthKey,
   hashPin,
   isValidPin,
+  mergeCloudStates,
   mergeTransactions,
   shiftMonthKey,
   transactionsToCSV,
   validateImportData,
   verifyPin
 } from "../budgetCore.js";
+import { connectCloudAccount, pullCloudState, pushCloudState } from "../cloudSync.js";
 
 test("formatINR formats Indian rupee amounts accurately", () => {
   assert.equal(formatINR(0), "₹0");
@@ -300,4 +303,96 @@ test("recurring templates apply idempotently and clamp days for short months", (
     budgets: { overall: 20000 }
   });
   assert.equal(backup.recurringTemplates.length, 2);
+});
+
+test("decideSyncAction and mergeCloudStates handle multi-device sync cleanly", () => {
+  const emptyLocal = { transactions: [], customCategories: [], recurringTemplates: [], updatedAt: 0 };
+  const populated = {
+    transactions: [createTransaction({ type: "expense", amount: 300, categoryId: "food", date: "2026-12-05" }, "s1")],
+    customCategories: [],
+    recurringTemplates: [],
+    budgets: { overall: 10000, yearly: 0, categories: {} },
+    updatedAt: 200
+  };
+
+  assert.equal(decideSyncAction(emptyLocal, populated), "pull");
+  assert.equal(decideSyncAction(populated, null), "push");
+  assert.equal(decideSyncAction({ ...populated, updatedAt: 100 }, { ...populated, updatedAt: 200 }), "pull");
+  assert.equal(decideSyncAction({ ...populated, updatedAt: 300 }, { ...populated, updatedAt: 200 }), "push");
+  assert.equal(decideSyncAction(populated, populated), "noop");
+
+  const phoneA = {
+    customCategories: [createCustomCategory({ type: "expense", name: "Tea", emoji: "🍵" }, CATEGORIES)],
+    recurringTemplates: [createRecurringTemplate({ type: "expense", amount: 1000, categoryId: "rent", dayOfMonth: 1 }, "r1")],
+    transactions: [createTransaction({ type: "expense", amount: 150, categoryId: "food", date: "2026-12-05", note: "Idli" }, "a1")],
+    budgets: { overall: 10000, yearly: 0, categories: { food: 3000 } },
+    updatedAt: 100
+  };
+  const phoneB = {
+    customCategories: [createCustomCategory({ type: "income", name: "Bonus", emoji: "🎉" }, CATEGORIES)],
+    recurringTemplates: [createRecurringTemplate({ type: "income", amount: 50000, categoryId: "salary", dayOfMonth: 1 }, "r2")],
+    transactions: [
+      createTransaction({ type: "expense", amount: 150, categoryId: "food", date: "2026-12-05", note: "Idli" }, "b1"),
+      createTransaction({ type: "expense", amount: 500, categoryId: "transport", date: "2026-12-05", note: "Metro" }, "b2")
+    ],
+    budgets: { overall: 12000, yearly: 20000, categories: { transport: 2000 } },
+    updatedAt: 250
+  };
+
+  const merged = mergeCloudStates(phoneA, phoneB);
+  assert.equal(merged.customCategories.length, 2);
+  assert.equal(merged.recurringTemplates.length, 2);
+  assert.equal(merged.transactions.length, 2);
+  assert.equal(merged.budgets.overall, 12000);
+  assert.equal(merged.budgets.categories.food, 3000);
+  assert.equal(merged.budgets.categories.transport, 2000);
+});
+
+test("cloudSync GitHub Gist adapter connects, pushes, and pulls via mocked fetch", async () => {
+  const originalFetch = globalThis.fetch;
+  let storedContent = null;
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const method = opts.method || "GET";
+    if (url === "https://api.github.com/user") {
+      return new Response(JSON.stringify({ login: "AnilTumma" }), { status: 200 });
+    }
+    if (url.startsWith("https://api.github.com/gists?") && method === "GET") {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url === "https://api.github.com/gists" && method === "POST") {
+      const parsed = JSON.parse(opts.body);
+      storedContent = parsed.files["rupeeledger-sync.json"].content;
+      return new Response(JSON.stringify({ id: "gist_123" }), { status: 201 });
+    }
+    if (url === "https://api.github.com/gists/gist_123" && method === "GET") {
+      return new Response(
+        JSON.stringify({ id: "gist_123", files: { "rupeeledger-sync.json": { content: storedContent } } }),
+        { status: 200 }
+      );
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  try {
+    const account = await connectCloudAccount("github-gist", { token: "ghp_test_token" });
+    assert.equal(account.label, "GitHub (@AnilTumma)");
+    assert.equal(account.credentials.gistId, "");
+
+    const payload = {
+      customCategories: [],
+      recurringTemplates: [],
+      transactions: [createTransaction({ type: "expense", amount: 220, categoryId: "food", date: "2026-12-05" }, "g1")],
+      budgets: { overall: 5000, yearly: 0, categories: {} },
+      updatedAt: 999
+    };
+    const updatedAcc = await pushCloudState(account, payload);
+    assert.equal(updatedAcc.credentials.gistId, "gist_123");
+
+    const pulled = await pullCloudState(updatedAcc);
+    assert.equal(pulled.state.transactions.length, 1);
+    assert.equal(pulled.state.transactions[0].amount, 220);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

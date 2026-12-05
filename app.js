@@ -8,6 +8,7 @@ import {
   createRecurringTemplate,
   createTransaction,
   csvToTransactions,
+  decideSyncAction,
   filterTransactions,
   formatINR,
   formatMonthLabel,
@@ -17,15 +18,24 @@ import {
   getCategoryById,
   getTodayDateString,
   hashPin,
+  mergeCloudStates,
   mergeTransactions,
   shiftMonthKey,
   transactionsToCSV,
   validateImportData,
   verifyPin
 } from "./budgetCore.js";
+import {
+  CLOUD_PROVIDERS,
+  connectCloudAccount,
+  pullCloudState,
+  pushCloudState,
+  SUPABASE_SETUP_SQL
+} from "./cloudSync.js";
 
 const STORAGE_KEY = "rupeeledger_state_v1";
 const PRIVACY_STORAGE_KEY = "rupeeledger_privacy_v1";
+const CLOUD_STORAGE_KEY = "rupeeledger_cloud_v1";
 const BACKUP_META_KEY = "rupeeledger_backup_meta_v1";
 const INSTALL_DISMISSED_KEY = "rupeeledger_install_dismissed_v1";
 const CATEGORY_EMOJI_PRESETS = ["☕", "🏋️", "✈️", "🐶", "🎓", "💡", "🧾", "🎁", "💼", "🏷️"];
@@ -35,9 +45,14 @@ const state = {
   budgets: { overall: 0, yearly: 0, categories: {} },
   customCategories: [],
   recurringTemplates: [],
+  updatedAt: 0,
   lastBackupAt: null,
   backupBannerDismissed: false,
   privacy: { pinRecord: null, lockOnOpen: false, hideIncome: false },
+  cloud: { accounts: [], activeAccountId: null, autoSync: true, lastSyncedAt: null },
+  cloudSyncStatus: "idle", // 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
+  cloudSyncError: "",
+  pendingCloudRemote: null,
   incomeUnlocked: false,
   pendingCsvTransactions: null,
   currentMonthKey: getTodayDateString().slice(0, 7),
@@ -48,7 +63,8 @@ const state = {
   modalCategoryId: "food",
   newCatType: "expense",
   recType: "expense",
-  recCategoryId: "rent"
+  recCategoryId: "rent",
+  cloudModalProvider: "github-gist"
 };
 
 const pinUi = {
@@ -61,6 +77,7 @@ const pinUi = {
 
 const els = {
   monthLabel: document.getElementById("current-month-label"),
+  headerSubtitle: document.getElementById("header-subtitle"),
   prevMonthBtn: document.getElementById("prev-month-btn"),
   nextMonthBtn: document.getElementById("next-month-btn"),
   lockAppBtn: document.getElementById("lock-app-btn"),
@@ -139,6 +156,36 @@ const els = {
   customCategoriesList: document.getElementById("custom-categories-list"),
   backupStatusText: document.getElementById("backup-status-text"),
 
+  // Cloud Sync
+  cloudSyncStatus: document.getElementById("cloud-sync-status"),
+  cloudAccountsList: document.getElementById("cloud-accounts-list"),
+  cloudActiveControls: document.getElementById("cloud-active-controls"),
+  toggleCloudAutosync: document.getElementById("toggle-cloud-autosync"),
+  cloudModal: document.getElementById("cloud-modal"),
+  cloudForm: document.getElementById("cloud-form"),
+  cloudProviderSummary: document.getElementById("cloud-provider-summary"),
+  cloudLabelInput: document.getElementById("cloud-label-input"),
+  cloudFieldsGithub: document.getElementById("cloud-fields-github"),
+  cloudFieldsSupabase: document.getElementById("cloud-fields-supabase"),
+  cloudFieldsFirebase: document.getElementById("cloud-fields-firebase"),
+  cloudGhToken: document.getElementById("cloud-gh-token"),
+  cloudGhGistId: document.getElementById("cloud-gh-gist-id"),
+  cloudSbUrl: document.getElementById("cloud-sb-url"),
+  cloudSbKey: document.getElementById("cloud-sb-key"),
+  cloudSbEmail: document.getElementById("cloud-sb-email"),
+  cloudSbPassword: document.getElementById("cloud-sb-password"),
+  cloudSbSignup: document.getElementById("cloud-sb-signup"),
+  supabaseSqlCode: document.getElementById("supabase-sql-code"),
+  cloudFbApiKey: document.getElementById("cloud-fb-apikey"),
+  cloudFbProject: document.getElementById("cloud-fb-project"),
+  cloudFbEmail: document.getElementById("cloud-fb-email"),
+  cloudFbPassword: document.getElementById("cloud-fb-password"),
+  cloudFbSignup: document.getElementById("cloud-fb-signup"),
+  cloudFormError: document.getElementById("cloud-form-error"),
+  cloudConnectSubmitBtn: document.getElementById("cloud-connect-submit-btn"),
+  cloudConflictModal: document.getElementById("cloud-conflict-modal"),
+  cloudConflictDesc: document.getElementById("cloud-conflict-desc"),
+
   // Recurring modal
   recurringModal: document.getElementById("recurring-modal"),
   recurringForm: document.getElementById("recurring-form"),
@@ -184,6 +231,18 @@ function showToast(message) {
   }, 2400);
 }
 
+let cloudSyncTimer = null;
+
+function getSyncPayload() {
+  return {
+    customCategories: state.customCategories,
+    recurringTemplates: state.recurringTemplates,
+    transactions: state.transactions,
+    budgets: state.budgets,
+    updatedAt: state.updatedAt
+  };
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -193,12 +252,14 @@ function loadState() {
       state.budgets = parsed.budgets;
       state.customCategories = parsed.customCategories || [];
       state.recurringTemplates = parsed.recurringTemplates || [];
+      state.updatedAt = parsed.updatedAt || 0;
     }
   } catch {
     state.transactions = [];
     state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
     state.recurringTemplates = [];
+    state.updatedAt = 0;
   }
   try {
     const meta = JSON.parse(localStorage.getItem(BACKUP_META_KEY) || "null");
@@ -208,16 +269,49 @@ function loadState() {
   }
 }
 
-function saveState() {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      customCategories: state.customCategories,
-      recurringTemplates: state.recurringTemplates,
-      transactions: state.transactions,
-      budgets: state.budgets
-    })
+function saveState({ skipCloud = false, touchTimestamp = true } = {}) {
+  if (touchTimestamp) {
+    state.updatedAt = Date.now();
+  }
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(getSyncPayload()));
+  if (!skipCloud && state.cloud.autoSync && getActiveCloudAccount()) {
+    clearTimeout(cloudSyncTimer);
+    cloudSyncTimer = setTimeout(() => {
+      syncWithActiveCloudAccount({ mode: "auto", silent: true });
+    }, 1200);
+  }
+}
+
+function loadCloudConfig() {
+  try {
+    const raw = localStorage.getItem(CLOUD_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    state.cloud = {
+      accounts: Array.isArray(parsed?.accounts) ? parsed.accounts : [],
+      activeAccountId: parsed?.activeAccountId || null,
+      autoSync: parsed?.autoSync !== false,
+      lastSyncedAt: Number.isFinite(Number(parsed?.lastSyncedAt)) ? Number(parsed.lastSyncedAt) : null
+    };
+  } catch {
+    state.cloud = { accounts: [], activeAccountId: null, autoSync: true, lastSyncedAt: null };
+  }
+}
+
+function saveCloudConfig() {
+  localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(state.cloud));
+}
+
+function getActiveCloudAccount() {
+  if (!state.cloud.activeAccountId) return null;
+  return state.cloud.accounts.find((a) => a.id === state.cloud.activeAccountId) || null;
+}
+
+function updateStoredAccount(updatedAccount) {
+  state.cloud.accounts = state.cloud.accounts.map((a) =>
+    a.id === updatedAccount.id ? updatedAccount : a
   );
+  saveCloudConfig();
 }
 
 function recordBackupNow() {
@@ -760,6 +854,94 @@ function renderRecurringSection() {
   els.recurringList.replaceChildren(...rows);
 }
 
+function renderCloudSettings() {
+  const active = getActiveCloudAccount();
+  els.cloudActiveControls.classList.toggle("hidden", !active);
+  els.toggleCloudAutosync.checked = state.cloud.autoSync;
+
+  els.cloudSyncStatus.classList.remove("synced", "overdue");
+  if (!active) {
+    els.headerSubtitle.textContent = "Personal Budget";
+    els.cloudSyncStatus.textContent = "Not connected — saved on this device only.";
+  } else if (state.cloudSyncStatus === "syncing") {
+    els.headerSubtitle.textContent = "☁️ Syncing...";
+    els.cloudSyncStatus.textContent = `Syncing with ${active.label}...`;
+  } else if (state.cloudSyncStatus === "error") {
+    els.headerSubtitle.textContent = "☁️ Sync issue";
+    els.cloudSyncStatus.classList.add("overdue");
+    els.cloudSyncStatus.textContent = `Sync error (${active.label}): ${state.cloudSyncError}`;
+  } else if (!navigator.onLine) {
+    els.headerSubtitle.textContent = "☁️ Offline";
+    els.cloudSyncStatus.textContent = `Active: ${active.label} (offline — will sync when online).`;
+  } else {
+    els.headerSubtitle.textContent = `☁️ ${active.label}`;
+    els.cloudSyncStatus.classList.add("synced");
+    const when = state.cloud.lastSyncedAt
+      ? new Date(state.cloud.lastSyncedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })
+      : "connected";
+    els.cloudSyncStatus.textContent = `Active: ${active.label} · Synced (${when})`;
+  }
+
+  if (state.cloud.accounts.length === 0) {
+    renderEmptyState(els.cloudAccountsList, "No cloud accounts added yet. Tap + Add Account to connect one.");
+    return;
+  }
+
+  const rows = state.cloud.accounts.map((acc) => {
+    const isActive = acc.id === state.cloud.activeAccountId;
+    const providerInfo = CLOUD_PROVIDERS[acc.provider] || { name: acc.provider };
+    const row = document.createElement("div");
+    row.className = `cloud-account-row ${isActive ? "active" : ""}`;
+
+    const info = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "tx-title";
+    name.textContent = acc.label;
+    const meta = document.createElement("div");
+    meta.className = "custom-cat-meta";
+    meta.textContent = `${providerInfo.name}${isActive ? " · Active" : ""}`;
+    info.append(name, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "cloud-account-actions";
+    if (!isActive) {
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "mini-outline-btn";
+      useBtn.textContent = "Use";
+      useBtn.addEventListener("click", async () => {
+        state.cloud.activeAccountId = acc.id;
+        saveCloudConfig();
+        renderCloudSettings();
+        await handleInitialAccountSync(acc);
+      });
+      actions.append(useBtn);
+    }
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "mini-danger-btn";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => {
+      if (!window.confirm(`Remove "${acc.label}" from this device? Cloud data itself won't be deleted.`)) return;
+      state.cloud.accounts = state.cloud.accounts.filter((a) => a.id !== acc.id);
+      if (state.cloud.activeAccountId === acc.id) {
+        state.cloud.activeAccountId = state.cloud.accounts[0]?.id || null;
+      }
+      state.cloudSyncStatus = "idle";
+      saveCloudConfig();
+      renderCloudSettings();
+      showToast("Cloud account removed");
+    });
+    actions.append(removeBtn);
+
+    row.append(info, actions);
+    return row;
+  });
+
+  els.cloudAccountsList.replaceChildren(...rows);
+}
+
 function renderAll() {
   els.monthLabel.textContent = formatMonthLabel(state.currentMonthKey);
   populateCategoryFilter();
@@ -784,6 +966,7 @@ function renderAll() {
   renderRecurringSection();
   renderCustomCategoriesSettings();
   renderBackupStatus();
+  renderCloudSettings();
   renderPrivacySettings();
 }
 
@@ -991,19 +1174,145 @@ function applyDueRecurringForMonth() {
 }
 
 function downloadJsonBackup() {
-  const payload = JSON.stringify(
-    {
-      customCategories: state.customCategories,
-      recurringTemplates: state.recurringTemplates,
-      transactions: state.transactions,
-      budgets: state.budgets
-    },
-    null,
-    2
-  );
+  const payload = JSON.stringify(getSyncPayload(), null, 2);
   downloadFile(`rupeeledger-backup-${getTodayDateString()}.json`, payload, "application/json");
   recordBackupNow();
   showToast("Backup downloaded");
+}
+
+// Cloud Sync Modal & Flows
+function applyRemoteState(remoteState) {
+  state.customCategories = remoteState.customCategories || [];
+  state.recurringTemplates = remoteState.recurringTemplates || [];
+  state.transactions = remoteState.transactions || [];
+  state.budgets = remoteState.budgets || { overall: 0, yearly: 0, categories: {} };
+  state.updatedAt = remoteState.updatedAt || Date.now();
+  saveState({ skipCloud: true, touchTimestamp: false });
+  renderAll();
+}
+
+async function syncWithActiveCloudAccount({ mode = "auto", silent = false } = {}) {
+  const active = getActiveCloudAccount();
+  if (!active || !navigator.onLine) {
+    renderCloudSettings();
+    return;
+  }
+  state.cloudSyncStatus = "syncing";
+  state.cloudSyncError = "";
+  renderCloudSettings();
+
+  try {
+    const pullRes = await pullCloudState(active);
+    let account = pullRes.account;
+    updateStoredAccount(account);
+    const remoteState = pullRes.state;
+    const localState = getSyncPayload();
+
+    if (mode === "merge" && remoteState) {
+      const merged = mergeCloudStates(localState, remoteState);
+      applyRemoteState(merged);
+      account = await pushCloudState(account, getSyncPayload());
+      updateStoredAccount(account);
+      if (!silent) showToast("Merged cloud and device data");
+    } else if (mode === "force-push") {
+      if (!state.updatedAt) state.updatedAt = Date.now();
+      saveState({ skipCloud: true, touchTimestamp: false });
+      account = await pushCloudState(account, getSyncPayload());
+      updateStoredAccount(account);
+      if (!silent) showToast("Uploaded device data to cloud");
+    } else if (mode === "force-pull" && remoteState) {
+      applyRemoteState(remoteState);
+      if (!silent) showToast("Loaded data from cloud");
+    } else {
+      const action = decideSyncAction(localState, remoteState);
+      if (action === "pull" && remoteState) {
+        applyRemoteState(remoteState);
+        if (!silent) showToast("Synced latest data from cloud");
+      } else if (action === "push") {
+        if (!state.updatedAt) state.updatedAt = Date.now();
+        saveState({ skipCloud: true, touchTimestamp: false });
+        account = await pushCloudState(account, getSyncPayload());
+        updateStoredAccount(account);
+        if (!silent) showToast("Synced changes to cloud");
+      } else if (!silent) {
+        showToast("Already up to date");
+      }
+    }
+
+    state.cloudSyncStatus = "synced";
+    state.cloud.lastSyncedAt = Date.now();
+    saveCloudConfig();
+    renderCloudSettings();
+  } catch (err) {
+    state.cloudSyncStatus = "error";
+    state.cloudSyncError = err.message || "Sync failed";
+    renderCloudSettings();
+    if (!silent) showToast(state.cloudSyncError);
+  }
+}
+
+async function handleInitialAccountSync(account) {
+  state.cloudSyncStatus = "syncing";
+  renderCloudSettings();
+  try {
+    const pullRes = await pullCloudState(account);
+    const updated = pullRes.account;
+    updateStoredAccount(updated);
+    const remoteState = pullRes.state;
+    const localHasData =
+      state.transactions.length > 0 ||
+      state.customCategories.length > 0 ||
+      state.recurringTemplates.length > 0;
+    const remoteHasData =
+      remoteState &&
+      (remoteState.transactions.length > 0 ||
+        remoteState.customCategories.length > 0 ||
+        remoteState.recurringTemplates.length > 0);
+
+    if (localHasData && remoteHasData) {
+      state.pendingCloudRemote = remoteState;
+      state.cloudSyncStatus = "idle";
+      renderCloudSettings();
+      els.cloudConflictDesc.textContent = `This device has ${state.transactions.length} entries and "${updated.label}" has ${remoteState.transactions.length} entries.`;
+      els.cloudConflictModal.classList.remove("hidden");
+      return;
+    }
+
+    await syncWithActiveCloudAccount({ mode: "auto", silent: false });
+  } catch (err) {
+    state.cloudSyncStatus = "error";
+    state.cloudSyncError = err.message || "Could not sync account";
+    renderCloudSettings();
+    showToast(state.cloudSyncError);
+  }
+}
+
+function setCloudProviderTab(provider) {
+  state.cloudModalProvider = provider;
+  document.querySelectorAll("[data-cloud-provider]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.cloudProvider === provider);
+  });
+  els.cloudProviderSummary.textContent = CLOUD_PROVIDERS[provider]?.summary || "";
+  els.cloudFieldsGithub.classList.toggle("hidden", provider !== "github-gist");
+  els.cloudFieldsSupabase.classList.toggle("hidden", provider !== "supabase");
+  els.cloudFieldsFirebase.classList.toggle("hidden", provider !== "firebase");
+}
+
+function openCloudModal() {
+  els.cloudFormError.classList.add("hidden");
+  els.cloudLabelInput.value = "";
+  els.supabaseSqlCode.textContent = SUPABASE_SETUP_SQL;
+  setCloudProviderTab(state.cloudModalProvider || "github-gist");
+  els.cloudModal.classList.remove("hidden");
+}
+
+function closeCloudModal() {
+  els.cloudModal.classList.add("hidden");
+}
+
+function closeCloudConflictModal() {
+  state.pendingCloudRemote = null;
+  els.cloudConflictModal.classList.add("hidden");
 }
 
 // PIN Overlay Flow
@@ -1262,6 +1571,116 @@ function attachEvents() {
     closeTxModal();
     renderAll();
     showToast("Transaction deleted");
+  });
+
+  // Cloud Sync Controls & Modals
+  document.getElementById("open-cloud-modal-btn").addEventListener("click", openCloudModal);
+  document.getElementById("close-cloud-modal-btn").addEventListener("click", closeCloudModal);
+  els.cloudModal.addEventListener("click", (e) => {
+    if (e.target === els.cloudModal) closeCloudModal();
+  });
+  document.querySelectorAll("[data-cloud-provider]").forEach((btn) => {
+    btn.addEventListener("click", () => setCloudProviderTab(btn.dataset.cloudProvider));
+  });
+  document.getElementById("copy-supabase-sql-btn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_SETUP_SQL);
+      showToast("SQL copied to clipboard");
+    } catch {
+      showToast("Copy failed — select and copy SQL manually");
+    }
+  });
+  els.toggleCloudAutosync.addEventListener("change", (e) => {
+    state.cloud.autoSync = e.target.checked;
+    saveCloudConfig();
+    showToast(state.cloud.autoSync ? "Auto-sync enabled" : "Auto-sync paused");
+  });
+  document.getElementById("cloud-sync-now-btn").addEventListener("click", () => {
+    syncWithActiveCloudAccount({ mode: "auto", silent: false });
+  });
+  document.getElementById("cloud-merge-now-btn").addEventListener("click", () => {
+    syncWithActiveCloudAccount({ mode: "merge", silent: false });
+  });
+
+  els.cloudForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.cloudFormError.classList.add("hidden");
+    els.cloudConnectSubmitBtn.disabled = true;
+    els.cloudConnectSubmitBtn.textContent = "Connecting...";
+
+    try {
+      const provider = state.cloudModalProvider;
+      const label = els.cloudLabelInput.value;
+      let params;
+      if (provider === "github-gist") {
+        params = { token: els.cloudGhToken.value, gistId: els.cloudGhGistId.value, label };
+      } else if (provider === "supabase") {
+        params = {
+          url: els.cloudSbUrl.value,
+          anonKey: els.cloudSbKey.value,
+          email: els.cloudSbEmail.value,
+          password: els.cloudSbPassword.value,
+          isSignUp: els.cloudSbSignup.checked,
+          label
+        };
+      } else {
+        params = {
+          apiKey: els.cloudFbApiKey.value,
+          projectId: els.cloudFbProject.value,
+          email: els.cloudFbEmail.value,
+          password: els.cloudFbPassword.value,
+          isSignUp: els.cloudFbSignup.checked,
+          label
+        };
+      }
+
+      const connected = await connectCloudAccount(provider, params);
+      const account = {
+        id: `cloud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        ...connected
+      };
+      state.cloud.accounts.push(account);
+      state.cloud.activeAccountId = account.id;
+      saveCloudConfig();
+      closeCloudModal();
+      renderCloudSettings();
+      showToast(`Connected ${account.label}`);
+      await handleInitialAccountSync(account);
+    } catch (err) {
+      els.cloudFormError.textContent = err.message || "Could not connect cloud account";
+      els.cloudFormError.classList.remove("hidden");
+    } finally {
+      els.cloudConnectSubmitBtn.disabled = false;
+      els.cloudConnectSubmitBtn.textContent = "Connect Account";
+    }
+  });
+
+  document.getElementById("close-cloud-conflict-btn").addEventListener("click", closeCloudConflictModal);
+  els.cloudConflictModal.addEventListener("click", (e) => {
+    if (e.target === els.cloudConflictModal) closeCloudConflictModal();
+  });
+  document.getElementById("cloud-choose-merge-btn").addEventListener("click", async () => {
+    closeCloudConflictModal();
+    await syncWithActiveCloudAccount({ mode: "merge", silent: false });
+  });
+  document.getElementById("cloud-choose-pull-btn").addEventListener("click", async () => {
+    closeCloudConflictModal();
+    await syncWithActiveCloudAccount({ mode: "force-pull", silent: false });
+  });
+  document.getElementById("cloud-choose-push-btn").addEventListener("click", async () => {
+    closeCloudConflictModal();
+    await syncWithActiveCloudAccount({ mode: "force-push", silent: false });
+  });
+
+  window.addEventListener("online", () => {
+    if (state.cloud.autoSync && getActiveCloudAccount()) {
+      syncWithActiveCloudAccount({ mode: "auto", silent: true });
+    } else {
+      renderCloudSettings();
+    }
+  });
+  window.addEventListener("offline", () => {
+    renderCloudSettings();
   });
 
   // Recurring Templates Modal & Actions
@@ -1666,11 +2085,20 @@ function registerServiceWorker() {
 
 loadState();
 loadPrivacy();
+loadCloudConfig();
 populateCategoryFilter();
 initInstallBanner();
 attachEvents();
 renderAll();
 if (state.privacy.lockOnOpen && hasPin()) {
-  openPinFlow("unlock-app");
+  openPinFlow("unlock-app", {
+    onSuccess: () => {
+      if (state.cloud.autoSync && getActiveCloudAccount()) {
+        syncWithActiveCloudAccount({ mode: "auto", silent: true });
+      }
+    }
+  });
+} else if (state.cloud.autoSync && getActiveCloudAccount()) {
+  syncWithActiveCloudAccount({ mode: "auto", silent: true });
 }
 registerServiceWorker();
