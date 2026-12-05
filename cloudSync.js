@@ -3,6 +3,12 @@ import { validateImportData } from "./budgetCore.js";
 const GIST_FILENAME = "rupeeledger-sync.json";
 
 export const CLOUD_PROVIDERS = {
+  "google-drive": {
+    id: "google-drive",
+    name: "Google Drive",
+    badge: "Google Sign-In",
+    summary: "Sign in with your Google account to sync privately in your Google Drive App Data folder."
+  },
   "github-gist": {
     id: "github-gist",
     name: "GitHub Private Gist",
@@ -350,9 +356,196 @@ async function pushFirebase(account, payload) {
   return fresh;
 }
 
+// --- Google Drive (App Data Folder) Adapter ---
+
+const GOOGLE_SCOPES = [
+  "https://www.googleapis.com/auth/drive.appdata",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile"
+].join(" ");
+
+let gisLoaderPromise = null;
+
+function loadGoogleIdentityScript() {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("Google Sign-In requires a browser."));
+  }
+  if (window.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (gisLoaderPromise) return gisLoaderPromise;
+
+  gisLoaderPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisLoaderPromise = null;
+      reject(new Error("Could not load Google Sign-In. Check your internet connection."));
+    };
+    document.head.appendChild(script);
+  });
+  return gisLoaderPromise;
+}
+
+async function requestGoogleDriveToken({ clientId, prompt = "select_account", loginHint = "" }) {
+  const cleanId = String(clientId || "").trim();
+  if (!cleanId) {
+    throw new Error("Google OAuth Client ID is not configured yet.");
+  }
+  await loadGoogleIdentityScript();
+  return new Promise((resolve, reject) => {
+    const tokenClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: cleanId,
+      scope: GOOGLE_SCOPES,
+      hint: loginHint || undefined,
+      callback: (resp) => {
+        if (resp?.error || !resp?.access_token) {
+          reject(new Error(resp?.error_description || resp?.error || "Google sign-in was cancelled."));
+          return;
+        }
+        resolve({
+          accessToken: resp.access_token,
+          expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000
+        });
+      },
+      error_callback: (err) => {
+        reject(new Error(err?.message || "Google sign-in popup was blocked or closed."));
+      }
+    });
+    tokenClient.requestAccessToken({ prompt });
+  });
+}
+
+async function findGoogleDriveSyncFileId(accessToken) {
+  const query = encodeURIComponent(`name='${GIST_FILENAME}' and trashed=false`);
+  const list = await requestJson(
+    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id,name)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  return list?.files?.[0]?.id || "";
+}
+
+async function connectGoogleDrive({ clientId, prompt = "select_account", label = "" }) {
+  const tokenInfo = await requestGoogleDriveToken({ clientId, prompt });
+  const profile = await requestJson("https://www.googleapis.com/oauth2/v3/userinfo", {
+    headers: { Authorization: `Bearer ${tokenInfo.accessToken}` }
+  });
+  const fileId = await findGoogleDriveSyncFileId(tokenInfo.accessToken);
+
+  return {
+    provider: "google-drive",
+    label: label.trim() || `Google (${profile.email})`,
+    credentials: {
+      clientId: String(clientId).trim(),
+      email: profile.email || "",
+      name: profile.name || profile.email || "Google User",
+      fileId,
+      accessToken: tokenInfo.accessToken,
+      expiresAt: tokenInfo.expiresAt
+    }
+  };
+}
+
+async function ensureGoogleToken(account) {
+  const c = account.credentials || {};
+  if (c.accessToken && c.expiresAt && Date.now() < c.expiresAt - 60000) {
+    return account;
+  }
+  try {
+    const refreshed = await requestGoogleDriveToken({
+      clientId: c.clientId,
+      prompt: "",
+      loginHint: c.email
+    });
+    return {
+      ...account,
+      credentials: {
+        ...c,
+        accessToken: refreshed.accessToken,
+        expiresAt: refreshed.expiresAt
+      }
+    };
+  } catch {
+    throw new Error("Google session expired. Tap Reconnect Google in Settings.");
+  }
+}
+
+async function pullGoogleDrive(account) {
+  let fresh = await ensureGoogleToken(account);
+  let { fileId, accessToken } = fresh.credentials;
+  if (!fileId) {
+    fileId = await findGoogleDriveSyncFileId(accessToken);
+    if (!fileId) return { state: null, account: fresh };
+    fresh = { ...fresh, credentials: { ...fresh.credentials, fileId } };
+  }
+
+  try {
+    const raw = await requestJson(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    return { state: validateImportData(raw), account: fresh };
+  } catch (err) {
+    if (err.status === 404) return { state: null, account: fresh };
+    throw err;
+  }
+}
+
+async function pushGoogleDrive(account, payload) {
+  let fresh = await ensureGoogleToken(account);
+  const { fileId, accessToken } = fresh.credentials;
+  const jsonText = JSON.stringify(payload, null, 2);
+
+  if (fileId) {
+    await requestJson(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: jsonText
+      }
+    );
+    return fresh;
+  }
+
+  const boundary = `rupeeledger_${Date.now()}`;
+  const metadata = JSON.stringify({ name: GIST_FILENAME, parents: ["appDataFolder"] });
+  const multipartBody =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json\r\n\r\n${jsonText}\r\n` +
+    `--${boundary}--`;
+
+  const created = await requestJson(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`
+      },
+      body: multipartBody
+    }
+  );
+
+  return {
+    ...fresh,
+    credentials: {
+      ...fresh.credentials,
+      fileId: created.id
+    }
+  };
+}
+
 // --- Unified Public API ---
 
 export async function connectCloudAccount(provider, params) {
+  if (provider === "google-drive") return connectGoogleDrive(params);
   if (provider === "github-gist") return connectGithubGist(params);
   if (provider === "supabase") return connectSupabase(params);
   if (provider === "firebase") return connectFirebase(params);
@@ -360,6 +553,9 @@ export async function connectCloudAccount(provider, params) {
 }
 
 export async function pullCloudState(account) {
+  if (account.provider === "google-drive") {
+    return pullGoogleDrive(account);
+  }
   if (account.provider === "github-gist") {
     return { state: await pullGithubGist(account), account };
   }
@@ -373,6 +569,7 @@ export async function pullCloudState(account) {
 }
 
 export async function pushCloudState(account, payload) {
+  if (account.provider === "google-drive") return pushGoogleDrive(account, payload);
   if (account.provider === "github-gist") return pushGithubGist(account, payload);
   if (account.provider === "supabase") return pushSupabase(account, payload);
   if (account.provider === "firebase") return pushFirebase(account, payload);

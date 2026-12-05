@@ -32,10 +32,12 @@ import {
   pushCloudState,
   SUPABASE_SETUP_SQL
 } from "./cloudSync.js";
+import { GOOGLE_CLIENT_ID } from "./appConfig.js";
 
 const STORAGE_KEY = "rupeeledger_state_v1";
 const PRIVACY_STORAGE_KEY = "rupeeledger_privacy_v1";
 const CLOUD_STORAGE_KEY = "rupeeledger_cloud_v1";
+const GOOGLE_CLIENT_OVERRIDE_KEY = "rupeeledger_google_client_id_v1";
 const BACKUP_META_KEY = "rupeeledger_backup_meta_v1";
 const INSTALL_DISMISSED_KEY = "rupeeledger_install_dismissed_v1";
 const CATEGORY_EMOJI_PRESETS = ["☕", "🏋️", "✈️", "🐶", "🎓", "💡", "🧾", "🎁", "💼", "🏷️"];
@@ -64,7 +66,7 @@ const state = {
   newCatType: "expense",
   recType: "expense",
   recCategoryId: "rent",
-  cloudModalProvider: "github-gist"
+  cloudModalProvider: "google-drive"
 };
 
 const pinUi = {
@@ -160,11 +162,15 @@ const els = {
   cloudSyncStatus: document.getElementById("cloud-sync-status"),
   cloudAccountsList: document.getElementById("cloud-accounts-list"),
   cloudActiveControls: document.getElementById("cloud-active-controls"),
+  cloudReconnectGoogleBtn: document.getElementById("cloud-reconnect-google-btn"),
   toggleCloudAutosync: document.getElementById("toggle-cloud-autosync"),
   cloudModal: document.getElementById("cloud-modal"),
   cloudForm: document.getElementById("cloud-form"),
   cloudProviderSummary: document.getElementById("cloud-provider-summary"),
   cloudLabelInput: document.getElementById("cloud-label-input"),
+  cloudFieldsGoogle: document.getElementById("cloud-fields-google"),
+  cloudGoogleClientIdWrap: document.getElementById("cloud-google-clientid-wrap"),
+  cloudGoogleClientId: document.getElementById("cloud-google-clientid"),
   cloudFieldsGithub: document.getElementById("cloud-fields-github"),
   cloudFieldsSupabase: document.getElementById("cloud-fields-supabase"),
   cloudFieldsFirebase: document.getElementById("cloud-fields-firebase"),
@@ -185,6 +191,13 @@ const els = {
   cloudConnectSubmitBtn: document.getElementById("cloud-connect-submit-btn"),
   cloudConflictModal: document.getElementById("cloud-conflict-modal"),
   cloudConflictDesc: document.getElementById("cloud-conflict-desc"),
+
+  // Startup Auth Gate
+  authOverlay: document.getElementById("auth-overlay"),
+  authClientIdSetup: document.getElementById("auth-clientid-setup"),
+  authGoogleClientId: document.getElementById("auth-google-clientid"),
+  authError: document.getElementById("auth-error"),
+  authGoogleSigninBtn: document.getElementById("auth-google-signin-btn"),
 
   // Recurring modal
   recurringModal: document.getElementById("recurring-modal"),
@@ -857,6 +870,7 @@ function renderRecurringSection() {
 function renderCloudSettings() {
   const active = getActiveCloudAccount();
   els.cloudActiveControls.classList.toggle("hidden", !active);
+  els.cloudReconnectGoogleBtn.classList.toggle("hidden", !active || active.provider !== "google-drive");
   els.toggleCloudAutosync.checked = state.cloud.autoSync;
 
   els.cloudSyncStatus.classList.remove("synced", "overdue");
@@ -931,6 +945,7 @@ function renderCloudSettings() {
       state.cloudSyncStatus = "idle";
       saveCloudConfig();
       renderCloudSettings();
+      updateAuthGate();
       showToast("Cloud account removed");
     });
     actions.append(removeBtn);
@@ -1287,22 +1302,94 @@ async function handleInitialAccountSync(account) {
   }
 }
 
+function getEffectiveGoogleClientId() {
+  const configured = String(GOOGLE_CLIENT_ID || "").trim();
+  if (configured) return configured;
+  return String(localStorage.getItem(GOOGLE_CLIENT_OVERRIDE_KEY) || "").trim();
+}
+
+function saveGoogleClientIdOverride(value) {
+  const clean = String(value || "").trim();
+  if (clean && !String(GOOGLE_CLIENT_ID || "").trim()) {
+    localStorage.setItem(GOOGLE_CLIENT_OVERRIDE_KEY, clean);
+  }
+}
+
+function updateAuthGate() {
+  const signedIn = Boolean(getActiveCloudAccount());
+  els.authOverlay.classList.toggle("hidden", signedIn);
+  if (!signedIn) {
+    const hasConfiguredId = Boolean(String(GOOGLE_CLIENT_ID || "").trim());
+    els.authClientIdSetup.classList.toggle("hidden", hasConfiguredId);
+    if (!hasConfiguredId) {
+      els.authGoogleClientId.value = getEffectiveGoogleClientId();
+    }
+    els.authError.classList.add("hidden");
+  }
+}
+
+function upsertConnectedAccount(connected) {
+  const existing = state.cloud.accounts.find((a) => {
+    if (a.provider !== connected.provider) return false;
+    if (connected.provider === "google-drive") {
+      return a.credentials?.email && a.credentials.email === connected.credentials?.email;
+    }
+    return false;
+  });
+
+  if (existing) {
+    const merged = {
+      ...existing,
+      label: connected.label || existing.label,
+      credentials: {
+        ...existing.credentials,
+        ...connected.credentials,
+        fileId: connected.credentials?.fileId || existing.credentials?.fileId || ""
+      }
+    };
+    updateStoredAccount(merged);
+    state.cloud.activeAccountId = merged.id;
+    saveCloudConfig();
+    return merged;
+  }
+
+  const account = {
+    id: `cloud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    ...connected
+  };
+  state.cloud.accounts.push(account);
+  state.cloud.activeAccountId = account.id;
+  saveCloudConfig();
+  return account;
+}
+
 function setCloudProviderTab(provider) {
   state.cloudModalProvider = provider;
   document.querySelectorAll("[data-cloud-provider]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.cloudProvider === provider);
   });
   els.cloudProviderSummary.textContent = CLOUD_PROVIDERS[provider]?.summary || "";
+  els.cloudFieldsGoogle.classList.toggle("hidden", provider !== "google-drive");
   els.cloudFieldsGithub.classList.toggle("hidden", provider !== "github-gist");
   els.cloudFieldsSupabase.classList.toggle("hidden", provider !== "supabase");
   els.cloudFieldsFirebase.classList.toggle("hidden", provider !== "firebase");
+  els.cloudConnectSubmitBtn.textContent =
+    provider === "google-drive" ? "Sign in with Google" : "Connect Account";
+
+  if (provider === "google-drive") {
+    const hasConfiguredId = Boolean(String(GOOGLE_CLIENT_ID || "").trim());
+    els.cloudGoogleClientIdWrap.classList.toggle("hidden", hasConfiguredId);
+    if (!hasConfiguredId) {
+      els.cloudGoogleClientId.value = getEffectiveGoogleClientId();
+    }
+  }
 }
 
 function openCloudModal() {
   els.cloudFormError.classList.add("hidden");
   els.cloudLabelInput.value = "";
   els.supabaseSqlCode.textContent = SUPABASE_SETUP_SQL;
-  setCloudProviderTab(state.cloudModalProvider || "github-gist");
+  setCloudProviderTab(state.cloudModalProvider || "google-drive");
   els.cloudModal.classList.remove("hidden");
 }
 
@@ -1573,6 +1660,34 @@ function attachEvents() {
     showToast("Transaction deleted");
   });
 
+  // Startup Google Sign-In Gate
+  els.authGoogleSigninBtn.addEventListener("click", async () => {
+    els.authError.classList.add("hidden");
+    const typedId = els.authGoogleClientId.value.trim();
+    if (typedId) saveGoogleClientIdOverride(typedId);
+    const clientId = getEffectiveGoogleClientId();
+
+    els.authGoogleSigninBtn.disabled = true;
+    try {
+      const connected = await connectCloudAccount("google-drive", { clientId });
+      const account = upsertConnectedAccount(connected);
+      updateAuthGate();
+      renderCloudSettings();
+      showToast(`Signed in as ${account.credentials.email || account.label}`);
+      await handleInitialAccountSync(account);
+    } catch (err) {
+      els.authError.textContent = err.message || "Google sign-in failed.";
+      els.authError.classList.remove("hidden");
+    } finally {
+      els.authGoogleSigninBtn.disabled = false;
+    }
+  });
+
+  document.getElementById("auth-other-cloud-btn").addEventListener("click", () => {
+    setCloudProviderTab("github-gist");
+    openCloudModal();
+  });
+
   // Cloud Sync Controls & Modals
   document.getElementById("open-cloud-modal-btn").addEventListener("click", openCloudModal);
   document.getElementById("close-cloud-modal-btn").addEventListener("click", closeCloudModal);
@@ -1598,8 +1713,38 @@ function attachEvents() {
   document.getElementById("cloud-sync-now-btn").addEventListener("click", () => {
     syncWithActiveCloudAccount({ mode: "auto", silent: false });
   });
+  els.cloudReconnectGoogleBtn.addEventListener("click", async () => {
+    const active = getActiveCloudAccount();
+    if (!active || active.provider !== "google-drive") return;
+    try {
+      const clientId = active.credentials?.clientId || getEffectiveGoogleClientId();
+      const connected = await connectCloudAccount("google-drive", { clientId });
+      const account = upsertConnectedAccount(connected);
+      renderCloudSettings();
+      showToast(`Connected ${account.label}`);
+      await syncWithActiveCloudAccount({ mode: "auto", silent: false });
+    } catch (err) {
+      showToast(err.message || "Could not reconnect Google Drive");
+    }
+  });
   document.getElementById("cloud-merge-now-btn").addEventListener("click", () => {
     syncWithActiveCloudAccount({ mode: "merge", silent: false });
+  });
+  document.getElementById("cloud-signout-btn").addEventListener("click", () => {
+    if (!window.confirm("Sign out of your cloud account on this device?")) return;
+    const active = getActiveCloudAccount();
+    if (active && active.provider === "google-drive") {
+      updateStoredAccount({
+        ...active,
+        credentials: { ...active.credentials, accessToken: "", expiresAt: 0 }
+      });
+    }
+    state.cloud.activeAccountId = null;
+    state.cloudSyncStatus = "idle";
+    saveCloudConfig();
+    renderCloudSettings();
+    updateAuthGate();
+    showToast("Signed out");
   });
 
   els.cloudForm.addEventListener("submit", async (e) => {
@@ -1612,7 +1757,11 @@ function attachEvents() {
       const provider = state.cloudModalProvider;
       const label = els.cloudLabelInput.value;
       let params;
-      if (provider === "github-gist") {
+      if (provider === "google-drive") {
+        const typedId = els.cloudGoogleClientId.value.trim();
+        if (typedId) saveGoogleClientIdOverride(typedId);
+        params = { clientId: getEffectiveGoogleClientId(), label };
+      } else if (provider === "github-gist") {
         params = { token: els.cloudGhToken.value, gistId: els.cloudGhGistId.value, label };
       } else if (provider === "supabase") {
         params = {
@@ -1635,14 +1784,9 @@ function attachEvents() {
       }
 
       const connected = await connectCloudAccount(provider, params);
-      const account = {
-        id: `cloud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        ...connected
-      };
-      state.cloud.accounts.push(account);
-      state.cloud.activeAccountId = account.id;
-      saveCloudConfig();
+      const account = upsertConnectedAccount(connected);
       closeCloudModal();
+      updateAuthGate();
       renderCloudSettings();
       showToast(`Connected ${account.label}`);
       await handleInitialAccountSync(account);
@@ -1651,7 +1795,8 @@ function attachEvents() {
       els.cloudFormError.classList.remove("hidden");
     } finally {
       els.cloudConnectSubmitBtn.disabled = false;
-      els.cloudConnectSubmitBtn.textContent = "Connect Account";
+      els.cloudConnectSubmitBtn.textContent =
+        state.cloudModalProvider === "google-drive" ? "Sign in with Google" : "Connect Account";
     }
   });
 
@@ -2090,15 +2235,18 @@ populateCategoryFilter();
 initInstallBanner();
 attachEvents();
 renderAll();
-if (state.privacy.lockOnOpen && hasPin()) {
-  openPinFlow("unlock-app", {
-    onSuccess: () => {
-      if (state.cloud.autoSync && getActiveCloudAccount()) {
-        syncWithActiveCloudAccount({ mode: "auto", silent: true });
+updateAuthGate();
+if (getActiveCloudAccount()) {
+  if (state.privacy.lockOnOpen && hasPin()) {
+    openPinFlow("unlock-app", {
+      onSuccess: () => {
+        if (state.cloud.autoSync && getActiveCloudAccount()) {
+          syncWithActiveCloudAccount({ mode: "auto", silent: true });
+        }
       }
-    }
-  });
-} else if (state.cloud.autoSync && getActiveCloudAccount()) {
-  syncWithActiveCloudAccount({ mode: "auto", silent: true });
+    });
+  } else if (state.cloud.autoSync) {
+    syncWithActiveCloudAccount({ mode: "auto", silent: true });
+  }
 }
 registerServiceWorker();

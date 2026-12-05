@@ -1,9 +1,10 @@
-const CACHE_NAME = "rupeeledger-v7";
+const CACHE_NAME = "rupeeledger-v8";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
+  "./appConfig.js",
   "./budgetCore.js",
   "./cloudSync.js",
   "./manifest.webmanifest",

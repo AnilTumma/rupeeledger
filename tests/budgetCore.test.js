@@ -396,3 +396,60 @@ test("cloudSync GitHub Gist adapter connects, pushes, and pulls via mocked fetch
     globalThis.fetch = originalFetch;
   }
 });
+
+test("cloudSync Google Drive adapter pushes and pulls via mocked Drive API", async () => {
+  const originalFetch = globalThis.fetch;
+  let storedJson = null;
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const method = opts.method || "GET";
+    if (url.startsWith("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder")) {
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    }
+    if (url.startsWith("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart") && method === "POST") {
+      const marker = "Content-Type: application/json\r\n\r\n";
+      const start = opts.body.indexOf(marker) + marker.length;
+      const end = opts.body.lastIndexOf("\r\n--");
+      storedJson = opts.body.slice(start, end);
+      return new Response(JSON.stringify({ id: "drive_file_1" }), { status: 200 });
+    }
+    if (url === "https://www.googleapis.com/drive/v3/files/drive_file_1?alt=media" && method === "GET") {
+      return new Response(storedJson, { status: 200 });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  try {
+    const account = {
+      id: "cloud_gd_1",
+      provider: "google-drive",
+      label: "Google (user@gmail.com)",
+      credentials: {
+        clientId: "test-client-id",
+        email: "user@gmail.com",
+        fileId: "",
+        accessToken: "ya29.test",
+        expiresAt: Date.now() + 3600000
+      }
+    };
+
+    const initialPull = await pullCloudState(account);
+    assert.equal(initialPull.state, null);
+
+    const payload = {
+      customCategories: [],
+      recurringTemplates: [],
+      transactions: [createTransaction({ type: "income", amount: 55000, categoryId: "salary", date: "2026-12-01" }, "gd1")],
+      budgets: { overall: 20000, yearly: 0, categories: {} },
+      updatedAt: 12345
+    };
+    const updatedAcc = await pushCloudState(account, payload);
+    assert.equal(updatedAcc.credentials.fileId, "drive_file_1");
+
+    const pulled = await pullCloudState(updatedAcc);
+    assert.equal(pulled.state.transactions.length, 1);
+    assert.equal(pulled.state.transactions[0].amount, 55000);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
