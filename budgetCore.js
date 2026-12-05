@@ -15,7 +15,8 @@ export const CATEGORIES = [
   { id: "freelance", name: "Freelance", emoji: "💻", type: "income" },
   { id: "investment", name: "Investments", emoji: "📈", type: "income" },
   { id: "gift", name: "Gift / Refund", emoji: "🎁", type: "income" },
-  { id: "upskill", name: "Upskill", emoji: "📚", type: "expense"},
+  { id: "upskill", name: "Upskill", emoji: "📚", type: "expense" },
+  { id: "hydexpenses", name: "Hyd-Expenses", emoji: "💰", type: "expense" },
   { id: "other_income", name: "Other Income", emoji: "💰", type: "income" }
 ];
 
