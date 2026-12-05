@@ -388,6 +388,16 @@ export function validateImportData(payload) {
 
   return {
     customCategories,
+    recurringTemplates: Array.isArray(payload.recurringTemplates)
+      ? payload.recurringTemplates.reduce((acc, item) => {
+          try {
+            acc.push(createRecurringTemplate(item, item?.id || null, customCategories));
+          } catch {
+            // Skip invalid recurring template entries in backup
+          }
+          return acc;
+        }, [])
+      : [],
     transactions,
     budgets: { overall: Math.round(overall), yearly: Math.round(yearly), categories }
   };
@@ -586,4 +596,151 @@ export function mergeTransactions(existing, incoming) {
     }
   }
   return { transactions: merged, added, skipped: incoming.length - added };
+}
+
+/**
+ * Compute monthly income & monthly expense totals for the last N months ending at endMonthKey.
+ */
+export function computeMonthlyTrend(transactions, endMonthKey, monthsCount = 6) {
+  const count = Math.max(1, Math.min(12, Number(monthsCount) || 6));
+  const buckets = [];
+  const bucketMap = new Map();
+
+  for (let offset = -(count - 1); offset <= 0; offset++) {
+    const mk = shiftMonthKey(endMonthKey, offset);
+    const [yStr, mStr] = mk.split("-");
+    const d = new Date(Number(yStr), Number(mStr) - 1, 1);
+    const shortLabel = d.toLocaleDateString("en-IN", { month: "short" });
+    const entry = { monthKey: mk, shortLabel, incomeTotal: 0, expenseTotal: 0 };
+    buckets.push(entry);
+    bucketMap.set(mk, entry);
+  }
+
+  for (const tx of transactions) {
+    if (tx.type === "expense" && tx.scope === "yearly") continue;
+    const mk = getMonthKey(tx.date);
+    const bucket = bucketMap.get(mk);
+    if (!bucket) continue;
+    if (tx.type === "income") {
+      bucket.incomeTotal += tx.amount;
+    } else {
+      bucket.expenseTotal += tx.amount;
+    }
+  }
+
+  for (const entry of buckets) {
+    entry.incomeTotal = Math.round(entry.incomeTotal * 100) / 100;
+    entry.expenseTotal = Math.round(entry.expenseTotal * 100) / 100;
+  }
+  return buckets;
+}
+
+/**
+ * Evaluate how recently the user backed up their device data.
+ */
+export function getBackupStatus(lastBackupAt, transactionCount, now = new Date()) {
+  if (transactionCount <= 0) {
+    return { label: "No entries to back up yet.", overdue: false, daysAgo: null };
+  }
+  if (!lastBackupAt || !Number.isFinite(Number(lastBackupAt))) {
+    return {
+      label: "Not backed up yet — export a JSON or CSV backup.",
+      overdue: transactionCount >= 5,
+      daysAgo: null
+    };
+  }
+  const diffMs = Math.max(0, now.getTime() - Number(lastBackupAt));
+  const daysAgo = Math.floor(diffMs / 86400000);
+  if (daysAgo === 0) {
+    return { label: "Last backed up today.", overdue: false, daysAgo: 0 };
+  }
+  if (daysAgo === 1) {
+    return { label: "Last backed up yesterday.", overdue: false, daysAgo: 1 };
+  }
+  return {
+    label: `Last backed up ${daysAgo} days ago${daysAgo >= 14 ? " — backup recommended" : ""}.`,
+    overdue: daysAgo >= 14,
+    daysAgo
+  };
+}
+
+/**
+ * Validate and normalize a recurring monthly bill/income template.
+ */
+export function createRecurringTemplate(input, existingId = null, customCategories = []) {
+  const type = input?.type === "income" ? "income" : "expense";
+  const amount = Math.round(Number(input?.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Please enter a valid recurring amount greater than ₹0.");
+  }
+
+  const category = getAllCategories(customCategories).find((c) => c.id === input?.categoryId);
+  if (!category || category.type !== type) {
+    throw new Error("Please select a valid category.");
+  }
+
+  const rawDay = Math.trunc(Number(input?.dayOfMonth) || 1);
+  const dayOfMonth = Math.max(1, Math.min(31, rawDay));
+  const note = typeof input?.note === "string" ? input.note.trim().slice(0, 80) : "";
+  const id = existingId || `rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  return {
+    id,
+    type,
+    amount,
+    categoryId: category.id,
+    dayOfMonth,
+    note
+  };
+}
+
+/**
+ * Apply recurring templates to a target YYYY-MM month, skipping templates already logged that month.
+ */
+export function applyRecurringTemplatesForMonth(
+  templates,
+  existingTransactions,
+  monthKey,
+  customCategories = []
+) {
+  const [yStr, mStr] = String(monthKey).split("-");
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const daysInMonth = Number.isInteger(year) && Number.isInteger(month)
+    ? new Date(year, month, 0).getDate()
+    : 28;
+
+  const monthlyExisting = filterTransactions(existingTransactions, {
+    monthKey,
+    scope: "monthly",
+    customCategories
+  });
+  const sig = (item) => `${item.type}|${item.categoryId}|${item.amount}|${(item.note || "").trim().toLowerCase()}`;
+  const seen = new Set(monthlyExisting.map(sig));
+
+  const created = [];
+  for (const tpl of templates) {
+    if (seen.has(sig(tpl))) continue;
+    const day = Math.min(tpl.dayOfMonth || 1, daysInMonth);
+    const date = `${monthKey}-${String(day).padStart(2, "0")}`;
+    const tx = createTransaction(
+      {
+        type: tpl.type,
+        scope: "monthly",
+        amount: tpl.amount,
+        categoryId: tpl.categoryId,
+        date,
+        note: tpl.note || ""
+      },
+      null,
+      customCategories
+    );
+    created.push(tx);
+    seen.add(sig(tpl));
+  }
+
+  return {
+    created,
+    skipped: templates.length - created.length
+  };
 }

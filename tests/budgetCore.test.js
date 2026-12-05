@@ -1,17 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyRecurringTemplatesForMonth,
   buildSampleData,
   CATEGORIES,
   computeMonthlySummary,
+  computeMonthlyTrend,
   computeYearlySummary,
   createCustomCategory,
+  createRecurringTemplate,
   createTransaction,
   csvToTransactions,
   evaluateBudgetProgress,
   filterTransactions,
   formatINR,
   getAllCategories,
+  getBackupStatus,
   getMonthKey,
   hashPin,
   isValidPin,
@@ -240,4 +244,60 @@ test("yearly expenses are excluded from monthly totals and tracked in yearly sum
 
   const backup = validateImportData({ transactions: txs, budgets });
   assert.equal(backup.budgets.yearly, 35000);
+});
+
+test("computeMonthlyTrend builds 6 monthly buckets and excludes yearly expenses", () => {
+  const txs = [
+    createTransaction({ type: "income", amount: 50000, categoryId: "salary", date: "2026-10-01" }, "t1"),
+    createTransaction({ type: "expense", scope: "monthly", amount: 12000, categoryId: "rent", date: "2026-10-02" }, "t2"),
+    createTransaction({ type: "expense", scope: "yearly", amount: 30000, categoryId: "health", date: "2026-12-03" }, "t3"),
+    createTransaction({ type: "expense", scope: "monthly", amount: 4000, categoryId: "food", date: "2026-12-04" }, "t4")
+  ];
+
+  const trend = computeMonthlyTrend(txs, "2026-12", 6);
+  assert.equal(trend.length, 6);
+  assert.equal(trend[0].monthKey, "2026-07");
+  assert.equal(trend[5].monthKey, "2026-12");
+  const oct = trend.find((b) => b.monthKey === "2026-10");
+  const dec = trend.find((b) => b.monthKey === "2026-12");
+  assert.equal(oct.incomeTotal, 50000);
+  assert.equal(oct.expenseTotal, 12000);
+  assert.equal(dec.expenseTotal, 4000);
+});
+
+test("getBackupStatus reports empty, never backed up, recent, and overdue states", () => {
+  const now = new Date("2026-12-05T12:00:00Z");
+  assert.equal(getBackupStatus(null, 0, now).overdue, false);
+  assert.equal(getBackupStatus(null, 6, now).overdue, true);
+  assert.equal(getBackupStatus(now.getTime(), 6, now).overdue, false);
+  assert.match(getBackupStatus(now.getTime(), 6, now).label, /today/);
+  const fifteenDaysAgo = now.getTime() - 15 * 86400000;
+  assert.equal(getBackupStatus(fifteenDaysAgo, 6, now).overdue, true);
+});
+
+test("recurring templates apply idempotently and clamp days for short months", () => {
+  const rentTpl = createRecurringTemplate(
+    { type: "expense", amount: 15000, categoryId: "rent", dayOfMonth: 31, note: "House Rent" },
+    "rec_1"
+  );
+  const salaryTpl = createRecurringTemplate(
+    { type: "income", amount: 65000, categoryId: "salary", dayOfMonth: 1, note: "Salary" },
+    "rec_2"
+  );
+
+  const firstRun = applyRecurringTemplatesForMonth([rentTpl, salaryTpl], [], "2026-02");
+  assert.equal(firstRun.created.length, 2);
+  assert.equal(firstRun.created[0].date, "2026-02-28");
+  assert.equal(firstRun.created[1].date, "2026-02-01");
+
+  const secondRun = applyRecurringTemplatesForMonth([rentTpl, salaryTpl], firstRun.created, "2026-02");
+  assert.equal(secondRun.created.length, 0);
+  assert.equal(secondRun.skipped, 2);
+
+  const backup = validateImportData({
+    recurringTemplates: [rentTpl, salaryTpl],
+    transactions: firstRun.created,
+    budgets: { overall: 20000 }
+  });
+  assert.equal(backup.recurringTemplates.length, 2);
 });

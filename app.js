@@ -1,14 +1,18 @@
 import {
+  applyRecurringTemplatesForMonth,
   buildSampleData,
   computeMonthlySummary,
+  computeMonthlyTrend,
   computeYearlySummary,
   createCustomCategory,
+  createRecurringTemplate,
   createTransaction,
   csvToTransactions,
   filterTransactions,
   formatINR,
   formatMonthLabel,
   getAllCategories,
+  getBackupStatus,
   getCategoriesByType,
   getCategoryById,
   getTodayDateString,
@@ -22,6 +26,7 @@ import {
 
 const STORAGE_KEY = "rupeeledger_state_v1";
 const PRIVACY_STORAGE_KEY = "rupeeledger_privacy_v1";
+const BACKUP_META_KEY = "rupeeledger_backup_meta_v1";
 const INSTALL_DISMISSED_KEY = "rupeeledger_install_dismissed_v1";
 const CATEGORY_EMOJI_PRESETS = ["☕", "🏋️", "✈️", "🐶", "🎓", "💡", "🧾", "🎁", "💼", "🏷️"];
 
@@ -29,6 +34,9 @@ const state = {
   transactions: [],
   budgets: { overall: 0, yearly: 0, categories: {} },
   customCategories: [],
+  recurringTemplates: [],
+  lastBackupAt: null,
+  backupBannerDismissed: false,
   privacy: { pinRecord: null, lockOnOpen: false, hideIncome: false },
   incomeUnlocked: false,
   pendingCsvTransactions: null,
@@ -38,7 +46,9 @@ const state = {
   modalTxType: "expense",
   modalTxScope: "monthly",
   modalCategoryId: "food",
-  newCatType: "expense"
+  newCatType: "expense",
+  recType: "expense",
+  recCategoryId: "rent"
 };
 
 const pinUi = {
@@ -56,6 +66,10 @@ const els = {
   lockAppBtn: document.getElementById("lock-app-btn"),
   installBanner: document.getElementById("install-banner"),
   dismissInstallBtn: document.getElementById("dismiss-install-btn"),
+  backupReminderBanner: document.getElementById("backup-reminder-banner"),
+  backupReminderText: document.getElementById("backup-reminder-text"),
+  recurringDueBanner: document.getElementById("recurring-due-banner"),
+  recurringDueText: document.getElementById("recurring-due-text"),
 
   // Overview
   netBalance: document.getElementById("overview-net-balance"),
@@ -67,6 +81,9 @@ const els = {
   overallLimit: document.getElementById("overall-budget-limit"),
   overallBar: document.getElementById("overall-budget-bar"),
   overallStatus: document.getElementById("overall-budget-status"),
+  trendIncomeLegend: document.getElementById("trend-income-legend"),
+  trendChart: document.getElementById("trend-chart"),
+  trendSummaryText: document.getElementById("trend-summary-text"),
   categoryBreakdownList: document.getElementById("category-breakdown-list"),
   recentTransactionsList: document.getElementById("recent-transactions-list"),
   yearlyCardTitle: document.getElementById("yearly-card-title"),
@@ -87,6 +104,8 @@ const els = {
   budgetsOverallSummary: document.getElementById("budgets-overall-summary"),
   budgetsYearlyHeading: document.getElementById("budgets-yearly-heading"),
   budgetsYearlySummary: document.getElementById("budgets-yearly-summary"),
+  recurringList: document.getElementById("recurring-list"),
+  applyRecurringBtn: document.getElementById("apply-recurring-btn"),
   budgetCategoriesList: document.getElementById("budget-categories-list"),
 
   // Transaction modal
@@ -118,6 +137,16 @@ const els = {
   setPinBtn: document.getElementById("set-pin-btn"),
   removePinBtn: document.getElementById("remove-pin-btn"),
   customCategoriesList: document.getElementById("custom-categories-list"),
+  backupStatusText: document.getElementById("backup-status-text"),
+
+  // Recurring modal
+  recurringModal: document.getElementById("recurring-modal"),
+  recurringForm: document.getElementById("recurring-form"),
+  recAmount: document.getElementById("rec-amount"),
+  recCategoryGrid: document.getElementById("rec-category-grid"),
+  recDay: document.getElementById("rec-day"),
+  recNote: document.getElementById("rec-note"),
+  recFormError: document.getElementById("rec-form-error"),
 
   // Category modal
   categoryModal: document.getElementById("category-modal"),
@@ -158,15 +187,24 @@ function showToast(message) {
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const parsed = validateImportData(JSON.parse(raw));
-    state.transactions = parsed.transactions;
-    state.budgets = parsed.budgets;
-    state.customCategories = parsed.customCategories || [];
+    if (raw) {
+      const parsed = validateImportData(JSON.parse(raw));
+      state.transactions = parsed.transactions;
+      state.budgets = parsed.budgets;
+      state.customCategories = parsed.customCategories || [];
+      state.recurringTemplates = parsed.recurringTemplates || [];
+    }
   } catch {
     state.transactions = [];
-    state.budgets = { overall: 0, categories: {} };
+    state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
+    state.recurringTemplates = [];
+  }
+  try {
+    const meta = JSON.parse(localStorage.getItem(BACKUP_META_KEY) || "null");
+    state.lastBackupAt = meta && Number.isFinite(Number(meta.lastBackupAt)) ? Number(meta.lastBackupAt) : null;
+  } catch {
+    state.lastBackupAt = null;
   }
 }
 
@@ -175,10 +213,18 @@ function saveState() {
     STORAGE_KEY,
     JSON.stringify({
       customCategories: state.customCategories,
+      recurringTemplates: state.recurringTemplates,
       transactions: state.transactions,
       budgets: state.budgets
     })
   );
+}
+
+function recordBackupNow() {
+  state.lastBackupAt = Date.now();
+  state.backupBannerDismissed = false;
+  localStorage.setItem(BACKUP_META_KEY, JSON.stringify({ lastBackupAt: state.lastBackupAt }));
+  renderBackupStatus();
 }
 
 function hasPin() {
@@ -584,6 +630,136 @@ function renderPrivacySettings() {
     : "Set a 4-digit PIN to lock the app and hide salary & income.";
 }
 
+function renderTrendChart() {
+  const buckets = computeMonthlyTrend(state.transactions, state.currentMonthKey, 6);
+  const hiddenIncome = isIncomeHidden();
+  els.trendIncomeLegend.classList.toggle("hidden", hiddenIncome);
+
+  const maxVal = buckets.reduce((max, b) => {
+    const candidate = hiddenIncome ? b.expenseTotal : Math.max(b.incomeTotal, b.expenseTotal);
+    return Math.max(max, candidate);
+  }, 0);
+
+  const cols = buckets.map((b) => {
+    const col = document.createElement("div");
+    col.className = "trend-col";
+
+    const bars = document.createElement("div");
+    bars.className = "trend-bars";
+
+    if (!hiddenIncome) {
+      const incBar = document.createElement("div");
+      incBar.className = "trend-bar income";
+      const incPct = maxVal > 0 ? Math.round((b.incomeTotal / maxVal) * 100) : 0;
+      incBar.style.height = `${b.incomeTotal > 0 ? Math.max(6, incPct) : 3}%`;
+      incBar.title = `${b.shortLabel} Income: ${formatINR(b.incomeTotal)}`;
+      bars.append(incBar);
+    }
+
+    const expBar = document.createElement("div");
+    const isOver = !hiddenIncome && b.incomeTotal > 0 && b.expenseTotal > b.incomeTotal;
+    expBar.className = `trend-bar expense ${isOver ? "over" : ""}`;
+    const expPct = maxVal > 0 ? Math.round((b.expenseTotal / maxVal) * 100) : 0;
+    expBar.style.height = `${b.expenseTotal > 0 ? Math.max(6, expPct) : 3}%`;
+    expBar.title = `${b.shortLabel} Expenses: ${formatINR(b.expenseTotal)}`;
+    bars.append(expBar);
+
+    const label = document.createElement("span");
+    label.className = `trend-month ${b.monthKey === state.currentMonthKey ? "current" : ""}`;
+    label.textContent = b.shortLabel;
+
+    col.append(bars, label);
+    return col;
+  });
+
+  els.trendChart.replaceChildren(...cols);
+  const avgExp = buckets.reduce((sum, b) => sum + b.expenseTotal, 0) / buckets.length;
+  if (hiddenIncome) {
+    els.trendSummaryText.textContent = `6-month avg monthly spend: ${formatINR(avgExp)} (income bars hidden).`;
+  } else {
+    const avgInc = buckets.reduce((sum, b) => sum + b.incomeTotal, 0) / buckets.length;
+    els.trendSummaryText.textContent = `6-month avg: ${formatINR(avgInc)} income · ${formatINR(avgExp)} spend.`;
+  }
+}
+
+function renderBackupStatus() {
+  const status = getBackupStatus(state.lastBackupAt, state.transactions.length);
+  els.backupStatusText.textContent = status.label;
+  els.backupStatusText.classList.toggle("overdue", status.overdue);
+  els.backupReminderBanner.classList.toggle("hidden", !status.overdue || state.backupBannerDismissed);
+  if (status.overdue) {
+    els.backupReminderText.textContent = status.label;
+  }
+}
+
+function renderRecurringSection() {
+  const preview = applyRecurringTemplatesForMonth(
+    state.recurringTemplates,
+    state.transactions,
+    state.currentMonthKey,
+    state.customCategories
+  );
+  const dueCount = preview.created.length;
+  const monthName = formatMonthLabel(state.currentMonthKey);
+
+  els.recurringDueBanner.classList.toggle("hidden", dueCount === 0);
+  if (dueCount > 0) {
+    els.recurringDueText.textContent = `${dueCount} recurring ${dueCount === 1 ? "entry" : "entries"} ready for ${monthName}.`;
+  }
+
+  els.applyRecurringBtn.classList.toggle("hidden", state.recurringTemplates.length === 0);
+  els.applyRecurringBtn.textContent =
+    dueCount > 0 ? `Log ${dueCount} Due for ${monthName}` : `All Recurring Logged for ${monthName}`;
+  els.applyRecurringBtn.disabled = dueCount === 0;
+
+  if (state.recurringTemplates.length === 0) {
+    renderEmptyState(els.recurringList, "No recurring templates yet. Tap + Add for Rent, Wi-Fi, or Salary.");
+    return;
+  }
+
+  const hiddenIncome = isIncomeHidden();
+  const rows = state.recurringTemplates.map((tpl) => {
+    const cat = getCategoryById(tpl.categoryId, state.customCategories);
+    const row = document.createElement("div");
+    row.className = "custom-cat-row";
+
+    const left = document.createElement("div");
+    left.className = "tx-left";
+
+    const emoji = document.createElement("span");
+    emoji.className = "tx-emoji";
+    emoji.textContent = cat.emoji;
+
+    const info = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "tx-title";
+    const amtText = tpl.type === "income" && hiddenIncome ? "₹••••" : formatINR(tpl.amount);
+    name.textContent = `${tpl.note || cat.name} · ${amtText}`;
+
+    const meta = document.createElement("div");
+    meta.className = "custom-cat-meta";
+    meta.textContent = `${tpl.type} · Day ${tpl.dayOfMonth} of month`;
+    info.append(name, meta);
+    left.append(emoji, info);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "mini-danger-btn";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => {
+      state.recurringTemplates = state.recurringTemplates.filter((t) => t.id !== tpl.id);
+      saveState();
+      renderAll();
+      showToast("Recurring template removed");
+    });
+
+    row.append(left, delBtn);
+    return row;
+  });
+
+  els.recurringList.replaceChildren(...rows);
+}
+
 function renderAll() {
   els.monthLabel.textContent = formatMonthLabel(state.currentMonthKey);
   populateCategoryFilter();
@@ -601,10 +777,13 @@ function renderAll() {
     state.customCategories
   );
   renderOverview(summary);
+  renderTrendChart();
   renderYearlyOverview(yearlySummary);
   renderTransactionsTab();
   renderBudgetsTab(summary, yearlySummary);
+  renderRecurringSection();
   renderCustomCategoriesSettings();
+  renderBackupStatus();
   renderPrivacySettings();
 }
 
@@ -749,6 +928,82 @@ function openCategoryModal(defaultType = "expense") {
 
 function closeCategoryModal() {
   els.categoryModal.classList.add("hidden");
+}
+
+// Recurring Template Modal
+function renderRecurringModalCategories() {
+  const cats = getCategoriesByType(state.recType, state.customCategories);
+  if (!cats.some((c) => c.id === state.recCategoryId)) {
+    state.recCategoryId = cats[0].id;
+  }
+  const chips = cats.map((cat) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cat-chip ${cat.id === state.recCategoryId ? "selected" : ""}`;
+    btn.textContent = `${cat.emoji} ${cat.name}`;
+    btn.addEventListener("click", () => {
+      state.recCategoryId = cat.id;
+      renderRecurringModalCategories();
+    });
+    return btn;
+  });
+  els.recCategoryGrid.replaceChildren(...chips);
+}
+
+function setRecurringModalType(type) {
+  state.recType = type === "income" ? "income" : "expense";
+  document.querySelectorAll("[data-rec-type]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.recType === state.recType);
+  });
+  renderRecurringModalCategories();
+}
+
+function openRecurringModal() {
+  els.recFormError.classList.add("hidden");
+  els.recAmount.value = "";
+  els.recDay.value = "1";
+  els.recNote.value = "";
+  state.recCategoryId = "rent";
+  setRecurringModalType("expense");
+  els.recurringModal.classList.remove("hidden");
+  setTimeout(() => els.recAmount.focus(), 50);
+}
+
+function closeRecurringModal() {
+  els.recurringModal.classList.add("hidden");
+}
+
+function applyDueRecurringForMonth() {
+  const res = applyRecurringTemplatesForMonth(
+    state.recurringTemplates,
+    state.transactions,
+    state.currentMonthKey,
+    state.customCategories
+  );
+  if (res.created.length === 0) {
+    showToast("All recurring entries already logged for this month");
+    return;
+  }
+  state.transactions.push(...res.created);
+  saveState();
+  renderAll();
+  showToast(`Logged ${res.created.length} recurring ${res.created.length === 1 ? "entry" : "entries"}`);
+}
+
+function downloadJsonBackup() {
+  const payload = JSON.stringify(
+    {
+      customCategories: state.customCategories,
+      recurringTemplates: state.recurringTemplates,
+      transactions: state.transactions,
+      budgets: state.budgets
+    },
+    null,
+    2
+  );
+  downloadFile(`rupeeledger-backup-${getTodayDateString()}.json`, payload, "application/json");
+  recordBackupNow();
+  showToast("Backup downloaded");
 }
 
 // PIN Overlay Flow
@@ -912,11 +1167,17 @@ function attachEvents() {
     renderAll();
   });
 
-  // Dismiss iOS banner
+  // Dismiss iOS & backup banners
   els.dismissInstallBtn.addEventListener("click", () => {
     localStorage.setItem(INSTALL_DISMISSED_KEY, "1");
     els.installBanner.classList.add("hidden");
   });
+  document.getElementById("dismiss-backup-banner-btn").addEventListener("click", () => {
+    state.backupBannerDismissed = true;
+    els.backupReminderBanner.classList.add("hidden");
+  });
+  document.getElementById("quick-backup-btn").addEventListener("click", downloadJsonBackup);
+  document.getElementById("overview-apply-recurring-btn").addEventListener("click", applyDueRecurringForMonth);
 
   // Bottom navigation
   document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -1002,6 +1263,41 @@ function attachEvents() {
     renderAll();
     showToast("Transaction deleted");
   });
+
+  // Recurring Templates Modal & Actions
+  document.getElementById("add-recurring-btn").addEventListener("click", openRecurringModal);
+  document.getElementById("close-recurring-modal-btn").addEventListener("click", closeRecurringModal);
+  els.recurringModal.addEventListener("click", (e) => {
+    if (e.target === els.recurringModal) closeRecurringModal();
+  });
+  document.querySelectorAll("[data-rec-type]").forEach((btn) => {
+    btn.addEventListener("click", () => setRecurringModalType(btn.dataset.recType));
+  });
+  els.recurringForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    try {
+      const tpl = createRecurringTemplate(
+        {
+          type: state.recType,
+          amount: els.recAmount.value,
+          categoryId: state.recCategoryId,
+          dayOfMonth: els.recDay.value,
+          note: els.recNote.value
+        },
+        null,
+        state.customCategories
+      );
+      state.recurringTemplates.push(tpl);
+      saveState();
+      closeRecurringModal();
+      renderAll();
+      showToast("Recurring template saved");
+    } catch (err) {
+      els.recFormError.textContent = err.message;
+      els.recFormError.classList.remove("hidden");
+    }
+  });
+  els.applyRecurringBtn.addEventListener("click", applyDueRecurringForMonth);
 
   // Custom Category Modal
   document.getElementById("budgets-add-category-btn").addEventListener("click", () => openCategoryModal("expense"));
@@ -1200,8 +1496,9 @@ function attachEvents() {
   els.pinForgotBtn.addEventListener("click", () => {
     if (!window.confirm("Forgot PIN? This will remove your PIN and clear saved local data on this device.")) return;
     state.transactions = [];
-    state.budgets = { overall: 0, categories: {} };
+    state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
+    state.recurringTemplates = [];
     state.privacy = { pinRecord: null, lockOnOpen: false, hideIncome: false };
     state.incomeUnlocked = false;
     saveState();
@@ -1238,7 +1535,44 @@ function attachEvents() {
       transactionsToCSV(monthly, state.customCategories),
       "text/csv;charset=utf-8"
     );
-    showToast("CSV exported");
+    recordBackupNow();
+    showToast("Month CSV exported");
+  });
+
+  document.getElementById("export-year-csv-btn").addEventListener("click", () => {
+    const yearKey = state.currentMonthKey.slice(0, 4);
+    const yearly = filterTransactions(state.transactions, {
+      yearKey,
+      customCategories: state.customCategories
+    });
+    if (yearly.length === 0) {
+      showToast(`No entries in ${yearKey} to export`);
+      return;
+    }
+    downloadFile(
+      `rupeeledger-${yearKey}.csv`,
+      transactionsToCSV(yearly, state.customCategories),
+      "text/csv;charset=utf-8"
+    );
+    recordBackupNow();
+    showToast(`${yearKey} CSV exported`);
+  });
+
+  document.getElementById("export-all-csv-btn").addEventListener("click", () => {
+    const all = filterTransactions(state.transactions, {
+      customCategories: state.customCategories
+    });
+    if (all.length === 0) {
+      showToast("No entries to export");
+      return;
+    }
+    downloadFile(
+      `rupeeledger-all-${getTodayDateString()}.csv`,
+      transactionsToCSV(all, state.customCategories),
+      "text/csv;charset=utf-8"
+    );
+    recordBackupNow();
+    showToast("Full history CSV exported");
   });
 
   document.getElementById("import-csv-input").addEventListener("change", async (e) => {
@@ -1278,19 +1612,7 @@ function attachEvents() {
     applyCsvTransactions(rows, "replace");
   });
 
-  document.getElementById("export-json-btn").addEventListener("click", () => {
-    const payload = JSON.stringify(
-      {
-        customCategories: state.customCategories,
-        transactions: state.transactions,
-        budgets: state.budgets
-      },
-      null,
-      2
-    );
-    downloadFile(`rupeeledger-backup-${getTodayDateString()}.json`, payload, "application/json");
-    showToast("Backup downloaded");
-  });
+  document.getElementById("export-json-btn").addEventListener("click", downloadJsonBackup);
 
   document.getElementById("import-json-input").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -1299,6 +1621,7 @@ function attachEvents() {
       const text = await file.text();
       const validated = validateImportData(JSON.parse(text));
       state.customCategories = validated.customCategories || [];
+      state.recurringTemplates = validated.recurringTemplates || [];
       state.transactions = validated.transactions;
       state.budgets = validated.budgets;
       saveState();
@@ -1322,10 +1645,11 @@ function attachEvents() {
   });
 
   document.getElementById("clear-data-btn").addEventListener("click", () => {
-    if (!window.confirm("Clear all transactions, budgets, and custom categories on this device?")) return;
+    if (!window.confirm("Clear all transactions, budgets, templates, and custom categories on this device?")) return;
     state.transactions = [];
-    state.budgets = { overall: 0, categories: {} };
+    state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
+    state.recurringTemplates = [];
     saveState();
     renderAll();
     showToast("All data cleared");

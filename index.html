@@ -50,6 +50,23 @@
           <button type="button" class="text-btn" id="dismiss-install-btn" aria-label="Dismiss tip">✕</button>
         </div>
 
+        <div id="backup-reminder-banner" class="warning-banner hidden">
+          <div class="info-banner-text" id="backup-reminder-text">
+            Back up your data so you never lose your expense history.
+          </div>
+          <div class="banner-actions">
+            <button type="button" class="mini-primary-btn" id="quick-backup-btn">Backup</button>
+            <button type="button" class="text-btn" id="dismiss-backup-banner-btn" aria-label="Dismiss backup reminder">✕</button>
+          </div>
+        </div>
+
+        <div id="recurring-due-banner" class="info-banner hidden">
+          <div class="info-banner-text" id="recurring-due-text">
+            Recurring entries ready to log for this month.
+          </div>
+          <button type="button" class="mini-primary-btn" id="overview-apply-recurring-btn">Log All</button>
+        </div>
+
         <!-- Net Summary Hero Card -->
         <div class="hero-card">
           <div class="hero-top">
@@ -108,6 +125,19 @@
           </div>
           <p class="helper-text" id="yearly-budget-status">Separate from monthly expenses — ideal for annual bills, insurance, or trips.</p>
           <div id="yearly-transactions-list" class="tx-list yearly-list"></div>
+        </div>
+
+        <!-- 6-Month Trend Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>6-Month Trend</h2>
+            <div class="trend-legend">
+              <span class="legend-item" id="trend-income-legend"><i class="dot income"></i>Income</span>
+              <span class="legend-item"><i class="dot expense"></i>Expense</span>
+            </div>
+          </div>
+          <div id="trend-chart" class="trend-chart"></div>
+          <p class="helper-text" id="trend-summary-text"></p>
         </div>
 
         <!-- Category Spending Breakdown -->
@@ -181,6 +211,18 @@
 
         <div class="card">
           <div class="card-header">
+            <h2>Recurring Monthly Templates</h2>
+            <button type="button" class="link-btn" id="add-recurring-btn">+ Add</button>
+          </div>
+          <p class="helper-text">Save fixed monthly bills or salary once, then log them for any month in one tap.</p>
+          <div id="recurring-list" class="stack-list recurring-list"></div>
+          <div class="button-stack">
+            <button type="button" class="btn btn-secondary hidden" id="apply-recurring-btn">Log All for This Month</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
             <h2>Category Budgets</h2>
             <button type="button" class="link-btn" id="budgets-add-category-btn">+ Add Category</button>
           </div>
@@ -233,13 +275,16 @@
           <p class="helper-text">
             Your entries are saved locally on this device. Export a backup occasionally so you never lose your history.
           </p>
+          <p class="backup-status-pill" id="backup-status-text">No entries to back up yet.</p>
           <div class="button-stack">
             <button type="button" class="btn btn-secondary" id="export-csv-btn">Export Month as CSV</button>
+            <button type="button" class="btn btn-secondary" id="export-year-csv-btn">Export Year as CSV</button>
+            <button type="button" class="btn btn-secondary" id="export-all-csv-btn">Export All History (CSV)</button>
             <label class="btn btn-secondary file-btn">
               Restore from CSV
               <input type="file" id="import-csv-input" accept=".csv,text/csv" hidden />
             </label>
-            <button type="button" class="btn btn-secondary" id="export-json-btn">Download Full Backup (JSON)</button>
+            <button type="button" class="btn btn-primary" id="export-json-btn">Download Full Backup (JSON)</button>
             <label class="btn btn-secondary file-btn">
               Restore from Backup (JSON)
               <input type="file" id="import-json-input" accept="application/json,.json" hidden />
@@ -409,6 +454,53 @@
 
         <div class="modal-actions">
           <button type="submit" class="btn btn-primary">Add Category</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Recurring Template Modal -->
+  <div class="modal-backdrop hidden" id="recurring-modal" role="dialog" aria-modal="true" aria-labelledby="recurring-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="recurring-modal-title">New Recurring Template</h2>
+        <button type="button" class="text-btn" id="close-recurring-modal-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="recurring-form" class="modal-form">
+        <div class="segmented full-width" role="group" aria-label="Recurring entry type">
+          <button type="button" class="seg-btn active" data-rec-type="expense">Expense</button>
+          <button type="button" class="seg-btn" data-rec-type="income">Income</button>
+        </div>
+
+        <label class="field">
+          <span class="field-label">Amount (₹)</span>
+          <div class="amount-input-wrap">
+            <span class="currency-prefix">₹</span>
+            <input type="number" id="rec-amount" inputmode="decimal" step="0.01" min="0.01" placeholder="0" required />
+          </div>
+        </label>
+
+        <div class="field">
+          <span class="field-label">Category</span>
+          <div id="rec-category-grid" class="category-grid"></div>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">Day of Month (1–31)</span>
+            <input type="number" id="rec-day" inputmode="numeric" min="1" max="31" value="1" required />
+          </label>
+          <label class="field">
+            <span class="field-label">Label / Note</span>
+            <input type="text" id="rec-note" maxlength="80" placeholder="e.g. House Rent, Salary" />
+          </label>
+        </div>
+
+        <p class="form-error hidden" id="rec-form-error"></p>
+
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary">Save Template</button>
         </div>
       </form>
     </div>
