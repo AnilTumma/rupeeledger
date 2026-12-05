@@ -1,24 +1,32 @@
 import {
+  buildSampleData,
   computeMonthlySummary,
   createTransaction,
+  csvToTransactions,
   filterTransactions,
   formatINR,
   formatMonthLabel,
   getCategoriesByType,
   getCategoryById,
   getTodayDateString,
+  hashPin,
+  mergeTransactions,
   shiftMonthKey,
   transactionsToCSV,
   validateImportData,
-  buildSampleData
+  verifyPin
 } from "./budgetCore.js";
 
 const STORAGE_KEY = "rupeeledger_state_v1";
+const PRIVACY_STORAGE_KEY = "rupeeledger_privacy_v1";
 const INSTALL_DISMISSED_KEY = "rupeeledger_install_dismissed_v1";
 
 const state = {
   transactions: [],
   budgets: { overall: 0, categories: {} },
+  privacy: { pinRecord: null, lockOnOpen: false, hideIncome: false },
+  incomeUnlocked: false,
+  pendingCsvTransactions: null,
   currentMonthKey: getTodayDateString().slice(0, 7),
   activeTab: "overview",
   txFilters: { type: "all", categoryId: "all", query: "" },
@@ -26,15 +34,25 @@ const state = {
   modalCategoryId: "food"
 };
 
+const pinUi = {
+  active: false,
+  mode: null,
+  digits: "",
+  firstPin: "",
+  onSuccess: null
+};
+
 const els = {
   monthLabel: document.getElementById("current-month-label"),
   prevMonthBtn: document.getElementById("prev-month-btn"),
   nextMonthBtn: document.getElementById("next-month-btn"),
+  lockAppBtn: document.getElementById("lock-app-btn"),
   installBanner: document.getElementById("install-banner"),
   dismissInstallBtn: document.getElementById("dismiss-install-btn"),
 
   // Overview
   netBalance: document.getElementById("overview-net-balance"),
+  toggleIncomeBtn: document.getElementById("toggle-income-btn"),
   savingsRate: document.getElementById("savings-rate-badge"),
   incomeTotal: document.getElementById("overview-income"),
   expenseTotal: document.getElementById("overview-expenses"),
@@ -76,6 +94,26 @@ const els = {
   budgetTargetKey: document.getElementById("budget-target-key"),
   budgetLimitInput: document.getElementById("budget-limit-input"),
 
+  // Settings / Privacy
+  pinStatusText: document.getElementById("pin-status-text"),
+  toggleLockOnOpen: document.getElementById("toggle-lock-on-open"),
+  toggleHideIncome: document.getElementById("toggle-hide-income"),
+  setPinBtn: document.getElementById("set-pin-btn"),
+  removePinBtn: document.getElementById("remove-pin-btn"),
+
+  // CSV Restore modal
+  csvRestoreModal: document.getElementById("csv-restore-modal"),
+  csvModalDesc: document.getElementById("csv-modal-desc"),
+
+  // PIN overlay
+  pinOverlay: document.getElementById("pin-overlay"),
+  pinTitle: document.getElementById("pin-title"),
+  pinSubtitle: document.getElementById("pin-subtitle"),
+  pinDots: document.getElementById("pin-dots"),
+  pinError: document.getElementById("pin-error"),
+  pinCancelBtn: document.getElementById("pin-cancel-btn"),
+  pinForgotBtn: document.getElementById("pin-forgot-btn"),
+
   // Toast
   toast: document.getElementById("toast")
 };
@@ -114,6 +152,41 @@ function saveState() {
   );
 }
 
+function hasPin() {
+  return Boolean(state.privacy.pinRecord && state.privacy.pinRecord.hash);
+}
+
+function isIncomeHidden() {
+  return Boolean(state.privacy.hideIncome && !state.incomeUnlocked);
+}
+
+function loadPrivacy() {
+  try {
+    const raw = localStorage.getItem(PRIVACY_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const pinRecord =
+      parsed?.pinRecord && typeof parsed.pinRecord.salt === "string" && typeof parsed.pinRecord.hash === "string"
+        ? parsed.pinRecord
+        : null;
+    state.privacy = {
+      pinRecord,
+      lockOnOpen: Boolean(pinRecord && parsed?.lockOnOpen),
+      hideIncome: Boolean(pinRecord && parsed?.hideIncome)
+    };
+  } catch {
+    state.privacy = { pinRecord: null, lockOnOpen: false, hideIncome: false };
+  }
+}
+
+function savePrivacy() {
+  localStorage.setItem(PRIVACY_STORAGE_KEY, JSON.stringify(state.privacy));
+}
+
+function createPinSalt() {
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function initInstallBanner() {
   const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   const dismissed = localStorage.getItem(INSTALL_DISMISSED_KEY) === "1";
@@ -140,10 +213,24 @@ function formatDisplayDate(dateStr) {
 
 function createTransactionRow(tx) {
   const cat = getCategoryById(tx.categoryId);
+  const maskedIncome = tx.type === "income" && isIncomeHidden();
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "tx-item";
-  btn.addEventListener("click", () => openTxModal(tx));
+  btn.addEventListener("click", () => {
+    if (maskedIncome) {
+      openPinFlow("verify-action", {
+        subtitle: "Enter your PIN to view or edit this income entry.",
+        onSuccess: () => {
+          state.incomeUnlocked = true;
+          renderAll();
+          openTxModal(tx);
+        }
+      });
+      return;
+    }
+    openTxModal(tx);
+  });
 
   const left = document.createElement("div");
   left.className = "tx-left";
@@ -167,8 +254,13 @@ function createTransactionRow(tx) {
   left.append(emoji, info);
 
   const amount = document.createElement("span");
-  amount.className = `tx-amount ${tx.type}`;
-  amount.textContent = `${tx.type === "income" ? "+" : "-"}${formatINR(tx.amount)}`;
+  if (maskedIncome) {
+    amount.className = "tx-amount masked";
+    amount.textContent = "••••";
+  } else {
+    amount.className = `tx-amount ${tx.type}`;
+    amount.textContent = `${tx.type === "income" ? "+" : "-"}${formatINR(tx.amount)}`;
+  }
 
   btn.append(left, amount);
   return btn;
@@ -182,10 +274,16 @@ function renderEmptyState(container, text) {
 }
 
 function renderOverview(summary) {
-  els.netBalance.textContent = formatINR(summary.netBalance);
-  els.savingsRate.textContent = `${summary.savingsRate}% saved`;
-  els.incomeTotal.textContent = formatINR(summary.incomeTotal);
+  const hiddenIncome = isIncomeHidden();
+  els.netBalance.textContent = hiddenIncome ? "₹••••" : formatINR(summary.netBalance);
+  els.savingsRate.textContent = hiddenIncome ? "••% saved" : `${summary.savingsRate}% saved`;
+  els.incomeTotal.textContent = hiddenIncome ? "₹••••" : formatINR(summary.incomeTotal);
   els.expenseTotal.textContent = formatINR(summary.expenseTotal);
+
+  els.toggleIncomeBtn.classList.toggle("hidden", !state.privacy.hideIncome);
+  if (state.privacy.hideIncome) {
+    els.toggleIncomeBtn.textContent = hiddenIncome ? "👁 Show" : "🙈 Hide";
+  }
 
   const ob = summary.overallBudget;
   els.overallSpent.textContent = `${formatINR(ob.spent)} spent`;
@@ -269,7 +367,11 @@ function renderTransactionsTab() {
 
   els.txCountHeading.textContent = `${filtered.length} ${filtered.length === 1 ? "Entry" : "Entries"}`;
   const net = filtered.reduce((acc, tx) => acc + (tx.type === "income" ? tx.amount : -tx.amount), 0);
-  els.txFilteredTotal.textContent = `Net: ${formatINR(net)}`;
+  if (isIncomeHidden() && state.txFilters.type !== "expense") {
+    els.txFilteredTotal.textContent = "Net: ₹••••";
+  } else {
+    els.txFilteredTotal.textContent = `Net: ${formatINR(net)}`;
+  }
 
   if (filtered.length === 0) {
     renderEmptyState(els.allTransactionsList, "No matching transactions for this month.");
@@ -337,12 +439,25 @@ function populateCategoryFilter() {
   }
 }
 
+function renderPrivacySettings() {
+  const pinSet = hasPin();
+  els.lockAppBtn.classList.toggle("hidden", !pinSet);
+  els.toggleLockOnOpen.checked = state.privacy.lockOnOpen;
+  els.toggleHideIncome.checked = state.privacy.hideIncome;
+  els.setPinBtn.textContent = pinSet ? "Change 4-Digit PIN" : "Set 4-Digit PIN";
+  els.removePinBtn.classList.toggle("hidden", !pinSet);
+  els.pinStatusText.textContent = pinSet
+    ? "4-digit PIN is active on this device."
+    : "Set a 4-digit PIN to lock the app and hide salary & income.";
+}
+
 function renderAll() {
   els.monthLabel.textContent = formatMonthLabel(state.currentMonthKey);
   const summary = computeMonthlySummary(state.transactions, state.budgets, state.currentMonthKey);
   renderOverview(summary);
   renderTransactionsTab();
   renderBudgetsTab(summary);
+  renderPrivacySettings();
 }
 
 // Transaction Modal
@@ -423,6 +538,144 @@ function openBudgetModal(targetKey) {
 
 function closeBudgetModal() {
   els.budgetModal.classList.add("hidden");
+}
+
+// PIN Overlay Flow
+function updatePinDots() {
+  const dots = els.pinDots.querySelectorAll(".pin-dot");
+  dots.forEach((dot, idx) => {
+    dot.classList.toggle("filled", idx < pinUi.digits.length);
+  });
+}
+
+function showPinError(msg) {
+  els.pinError.textContent = msg;
+  els.pinError.classList.remove("hidden");
+}
+
+function clearPinError() {
+  els.pinError.textContent = "";
+  els.pinError.classList.add("hidden");
+}
+
+function openPinFlow(mode, { subtitle = "", onSuccess = null } = {}) {
+  pinUi.active = true;
+  pinUi.mode = mode;
+  pinUi.digits = "";
+  pinUi.firstPin = "";
+  pinUi.onSuccess = onSuccess;
+  clearPinError();
+
+  const isAppLock = mode === "unlock-app";
+  els.pinOverlay.classList.toggle("solid", isAppLock);
+  els.pinCancelBtn.classList.toggle("hidden", isAppLock);
+  els.pinForgotBtn.classList.toggle("hidden", !isAppLock);
+
+  if (mode === "set-pin-1") {
+    els.pinTitle.textContent = "Create 4-Digit PIN";
+    els.pinSubtitle.textContent = subtitle || "Choose a 4-digit PIN for RupeeLedger.";
+  } else if (mode === "verify-action") {
+    els.pinTitle.textContent = "Enter PIN";
+    els.pinSubtitle.textContent = subtitle || "Enter your 4-digit PIN to continue.";
+  } else {
+    els.pinTitle.textContent = "Unlock RupeeLedger";
+    els.pinSubtitle.textContent = subtitle || "Enter your 4-digit PIN to unlock.";
+  }
+
+  updatePinDots();
+  els.pinOverlay.classList.remove("hidden");
+}
+
+function closePinFlow() {
+  pinUi.active = false;
+  pinUi.mode = null;
+  pinUi.digits = "";
+  pinUi.firstPin = "";
+  pinUi.onSuccess = null;
+  clearPinError();
+  els.pinOverlay.classList.add("hidden");
+}
+
+function handlePinComplete(entered) {
+  if (pinUi.mode === "set-pin-1") {
+    pinUi.firstPin = entered;
+    pinUi.mode = "set-pin-2";
+    pinUi.digits = "";
+    clearPinError();
+    els.pinTitle.textContent = "Confirm PIN";
+    els.pinSubtitle.textContent = "Re-enter your 4-digit PIN to confirm.";
+    updatePinDots();
+    return;
+  }
+
+  if (pinUi.mode === "set-pin-2") {
+    if (entered !== pinUi.firstPin) {
+      pinUi.mode = "set-pin-1";
+      pinUi.digits = "";
+      pinUi.firstPin = "";
+      els.pinTitle.textContent = "Create 4-Digit PIN";
+      els.pinSubtitle.textContent = "Choose a 4-digit PIN for RupeeLedger.";
+      showPinError("PINs did not match. Try again.");
+      updatePinDots();
+      return;
+    }
+    const salt = createPinSalt();
+    state.privacy.pinRecord = { salt, hash: hashPin(entered, salt) };
+    if (!state.privacy.lockOnOpen && !state.privacy.hideIncome) {
+      state.privacy.lockOnOpen = true;
+    }
+    savePrivacy();
+    const cb = pinUi.onSuccess;
+    closePinFlow();
+    renderAll();
+    showToast("4-digit PIN saved");
+    if (cb) cb();
+    return;
+  }
+
+  if (!verifyPin(entered, state.privacy.pinRecord)) {
+    pinUi.digits = "";
+    showPinError("Incorrect PIN. Try again.");
+    updatePinDots();
+    return;
+  }
+
+  const cb = pinUi.onSuccess;
+  closePinFlow();
+  if (cb) cb();
+}
+
+function pressPinDigit(digit) {
+  if (!pinUi.active || pinUi.digits.length >= 4) return;
+  clearPinError();
+  pinUi.digits += digit;
+  updatePinDots();
+  if (pinUi.digits.length === 4) {
+    const completed = pinUi.digits;
+    setTimeout(() => handlePinComplete(completed), 80);
+  }
+}
+
+function applyCsvTransactions(transactions, mode) {
+  if (mode === "replace") {
+    state.transactions = transactions;
+    showToast(`Restored ${transactions.length} transactions from CSV`);
+  } else {
+    const merged = mergeTransactions(state.transactions, transactions);
+    state.transactions = merged.transactions;
+    showToast(`Added ${merged.added} entries (${merged.skipped} duplicates skipped)`);
+  }
+  const latest = [...transactions].sort((a, b) => b.date.localeCompare(a.date))[0];
+  if (latest) {
+    state.currentMonthKey = latest.date.slice(0, 7);
+  }
+  saveState();
+  renderAll();
+}
+
+function closeCsvModal() {
+  state.pendingCsvTransactions = null;
+  els.csvRestoreModal.classList.add("hidden");
 }
 
 function downloadFile(filename, content, mimeType) {
@@ -558,6 +811,159 @@ function attachEvents() {
     showToast(limit > 0 ? "Budget limit saved" : "Budget limit removed");
   });
 
+  // Privacy, PIN & Income visibility
+  els.lockAppBtn.addEventListener("click", () => {
+    if (!hasPin()) return;
+    state.incomeUnlocked = false;
+    renderAll();
+    openPinFlow("unlock-app");
+  });
+
+  els.toggleIncomeBtn.addEventListener("click", () => {
+    if (!state.privacy.hideIncome) return;
+    if (isIncomeHidden()) {
+      openPinFlow("verify-action", {
+        subtitle: "Enter your PIN to view salary & income.",
+        onSuccess: () => {
+          state.incomeUnlocked = true;
+          renderAll();
+        }
+      });
+    } else {
+      state.incomeUnlocked = false;
+      renderAll();
+    }
+  });
+
+  els.toggleLockOnOpen.addEventListener("change", (e) => {
+    const wantOn = e.target.checked;
+    if (!hasPin()) {
+      e.target.checked = false;
+      openPinFlow("set-pin-1", {
+        subtitle: "Set a 4-digit PIN first to lock the app.",
+        onSuccess: () => {
+          state.privacy.lockOnOpen = true;
+          savePrivacy();
+          renderPrivacySettings();
+        }
+      });
+      return;
+    }
+    if (!wantOn) {
+      e.target.checked = true;
+      openPinFlow("verify-action", {
+        subtitle: "Enter your PIN to disable app lock on open.",
+        onSuccess: () => {
+          state.privacy.lockOnOpen = false;
+          savePrivacy();
+          renderPrivacySettings();
+          showToast("App lock on open disabled");
+        }
+      });
+      return;
+    }
+    state.privacy.lockOnOpen = true;
+    savePrivacy();
+    renderPrivacySettings();
+    showToast("App lock on open enabled");
+  });
+
+  els.toggleHideIncome.addEventListener("change", (e) => {
+    const wantOn = e.target.checked;
+    if (!hasPin()) {
+      e.target.checked = false;
+      openPinFlow("set-pin-1", {
+        subtitle: "Set a 4-digit PIN to hide salary & income.",
+        onSuccess: () => {
+          state.privacy.hideIncome = true;
+          state.incomeUnlocked = false;
+          savePrivacy();
+          renderAll();
+        }
+      });
+      return;
+    }
+    if (!wantOn) {
+      e.target.checked = true;
+      openPinFlow("verify-action", {
+        subtitle: "Enter your PIN to stop hiding salary & income.",
+        onSuccess: () => {
+          state.privacy.hideIncome = false;
+          state.incomeUnlocked = false;
+          savePrivacy();
+          renderAll();
+          showToast("Salary & income visible");
+        }
+      });
+      return;
+    }
+    state.privacy.hideIncome = true;
+    state.incomeUnlocked = false;
+    savePrivacy();
+    renderAll();
+    showToast("Salary & income hidden");
+  });
+
+  els.setPinBtn.addEventListener("click", () => {
+    if (hasPin()) {
+      openPinFlow("verify-action", {
+        subtitle: "Enter your current PIN first.",
+        onSuccess: () => openPinFlow("set-pin-1", { subtitle: "Choose a new 4-digit PIN." })
+      });
+    } else {
+      openPinFlow("set-pin-1");
+    }
+  });
+
+  els.removePinBtn.addEventListener("click", () => {
+    if (!hasPin()) return;
+    openPinFlow("verify-action", {
+      subtitle: "Enter your current PIN to remove PIN lock.",
+      onSuccess: () => {
+        state.privacy = { pinRecord: null, lockOnOpen: false, hideIncome: false };
+        state.incomeUnlocked = false;
+        savePrivacy();
+        renderAll();
+        showToast("PIN removed");
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-pin-key]").forEach((btn) => {
+    btn.addEventListener("click", () => pressPinDigit(btn.dataset.pinKey));
+  });
+  document.getElementById("pin-backspace-btn").addEventListener("click", () => {
+    if (!pinUi.active || pinUi.digits.length === 0) return;
+    pinUi.digits = pinUi.digits.slice(0, -1);
+    clearPinError();
+    updatePinDots();
+  });
+  els.pinCancelBtn.addEventListener("click", closePinFlow);
+  els.pinForgotBtn.addEventListener("click", () => {
+    if (!window.confirm("Forgot PIN? This will remove your PIN and clear saved local data on this device.")) return;
+    state.transactions = [];
+    state.budgets = { overall: 0, categories: {} };
+    state.privacy = { pinRecord: null, lockOnOpen: false, hideIncome: false };
+    state.incomeUnlocked = false;
+    saveState();
+    savePrivacy();
+    closePinFlow();
+    renderAll();
+    showToast("App reset");
+  });
+  window.addEventListener("keydown", (e) => {
+    if (!pinUi.active) return;
+    if (/^\d$/.test(e.key)) {
+      pressPinDigit(e.key);
+    } else if (e.key === "Backspace") {
+      pinUi.digits = pinUi.digits.slice(0, -1);
+      clearPinError();
+      updatePinDots();
+    } else if (e.key === "Escape" && pinUi.mode !== "unlock-app") {
+      closePinFlow();
+    }
+  });
+
   // Settings: Export / Import / Sample / Clear
   document.getElementById("export-csv-btn").addEventListener("click", () => {
     const monthly = filterTransactions(state.transactions, { monthKey: state.currentMonthKey });
@@ -567,6 +973,43 @@ function attachEvents() {
     }
     downloadFile(`rupeeledger-${state.currentMonthKey}.csv`, transactionsToCSV(monthly), "text/csv;charset=utf-8");
     showToast("CSV exported");
+  });
+
+  document.getElementById("import-csv-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const imported = csvToTransactions(text);
+      if (state.transactions.length === 0) {
+        applyCsvTransactions(imported, "replace");
+      } else {
+        state.pendingCsvTransactions = imported;
+        els.csvModalDesc.textContent = `Found ${imported.length} entries in your CSV. You currently have ${state.transactions.length} saved entries.`;
+        els.csvRestoreModal.classList.remove("hidden");
+      }
+    } catch (err) {
+      showToast(err.message || "Could not restore CSV");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  document.getElementById("close-csv-modal-btn").addEventListener("click", closeCsvModal);
+  els.csvRestoreModal.addEventListener("click", (e) => {
+    if (e.target === els.csvRestoreModal) closeCsvModal();
+  });
+  document.getElementById("csv-merge-btn").addEventListener("click", () => {
+    if (!state.pendingCsvTransactions) return;
+    const rows = state.pendingCsvTransactions;
+    closeCsvModal();
+    applyCsvTransactions(rows, "merge");
+  });
+  document.getElementById("csv-replace-btn").addEventListener("click", () => {
+    if (!state.pendingCsvTransactions) return;
+    const rows = state.pendingCsvTransactions;
+    closeCsvModal();
+    applyCsvTransactions(rows, "replace");
   });
 
   document.getElementById("export-json-btn").addEventListener("click", () => {
@@ -622,8 +1065,12 @@ function registerServiceWorker() {
 }
 
 loadState();
+loadPrivacy();
 populateCategoryFilter();
 initInstallBanner();
 attachEvents();
 renderAll();
+if (state.privacy.lockOnOpen && hasPin()) {
+  openPinFlow("unlock-app");
+}
 registerServiceWorker();

@@ -305,3 +305,162 @@ export function buildSampleData(monthKey) {
 
   return { transactions: sampleTransactions, budgets: sampleBudgets };
 }
+
+/**
+ * Validate a 4-digit numeric PIN string.
+ */
+export function isValidPin(pin) {
+  return typeof pin === "string" && /^\d{4}$/.test(pin);
+}
+
+/**
+ * Synchronous salted hash for PIN verification (works over both HTTPS and local HTTP).
+ */
+export function hashPin(pin, salt) {
+  if (!isValidPin(pin)) {
+    throw new Error("PIN must be exactly 4 digits.");
+  }
+  const input = `${salt}:${pin}:rupeeledger_pin_v1`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let round = 0; round < 64; round++) {
+    for (let i = 0; i < input.length; i++) {
+      const ch = input.charCodeAt(i);
+      h1 ^= ch + round;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (ch << 5) + round + (h1 >>> 0);
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function verifyPin(pin, pinRecord) {
+  if (!pinRecord || typeof pinRecord.salt !== "string" || typeof pinRecord.hash !== "string") {
+    return false;
+  }
+  if (!isValidPin(pin)) return false;
+  return hashPin(pin, pinRecord.salt) === pinRecord.hash;
+}
+
+/**
+ * Parse RFC-4180 CSV text into rows of trimmed string cells.
+ */
+function parseCSVRows(csvText) {
+  const clean = String(csvText || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && clean[i + 1] === "\n") i++;
+      row.push(cell.trim());
+      if (row.some((c) => c !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+
+  row.push(cell.trim());
+  if (row.some((c) => c !== "")) rows.push(row);
+  return rows;
+}
+
+function resolveCategoryId(rawCategory, type) {
+  const needle = String(rawCategory || "").trim().toLowerCase();
+  const match = CATEGORIES.find(
+    (c) =>
+      c.type === type &&
+      (c.id.toLowerCase() === needle || c.name.toLowerCase() === needle)
+  );
+  if (match) return match.id;
+  return type === "income" ? "other_income" : "other_expense";
+}
+
+/**
+ * Parse and validate transactions from an exported or custom CSV file.
+ */
+export function csvToTransactions(csvText) {
+  const rows = parseCSVRows(csvText);
+  if (rows.length < 2) {
+    throw new Error("CSV file has no transaction rows to restore.");
+  }
+
+  const headers = rows[0].map((h) => h.toLowerCase());
+  const dateIdx = headers.findIndex((h) => h.includes("date"));
+  const typeIdx = headers.findIndex((h) => h.includes("type"));
+  const catIdx = headers.findIndex((h) => h.includes("category"));
+  const amountIdx = headers.findIndex((h) => h.includes("amount"));
+  const noteIdx = headers.findIndex((h) => h.includes("note"));
+
+  if (dateIdx === -1 || amountIdx === -1) {
+    throw new Error('CSV must include "Date" and "Amount" columns.');
+  }
+
+  const transactions = [];
+  for (let i = 1; i < rows.length; i++) {
+    const cols = rows[i];
+    const rawType = typeIdx !== -1 ? String(cols[typeIdx] || "").toLowerCase() : "expense";
+    const type = rawType === "income" ? "income" : "expense";
+    const rawAmount = String(cols[amountIdx] || "").replace(/[₹,\s]/g, "");
+    const categoryId = resolveCategoryId(catIdx !== -1 ? cols[catIdx] : "", type);
+    const date = String(cols[dateIdx] || "").trim();
+    const note = noteIdx !== -1 ? String(cols[noteIdx] || "") : "";
+
+    try {
+      const tx = createTransaction(
+        { type, amount: rawAmount, categoryId, date, note },
+        `csv_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`
+      );
+      transactions.push(tx);
+    } catch (err) {
+      throw new Error(`Row ${i + 1}: ${err.message}`);
+    }
+  }
+
+  return transactions;
+}
+
+/**
+ * Merge imported transactions into existing ones while skipping exact duplicates.
+ */
+export function mergeTransactions(existing, incoming) {
+  const signature = (tx) => `${tx.date}|${tx.type}|${tx.categoryId}|${tx.amount}|${tx.note || ""}`;
+  const seen = new Set(existing.map(signature));
+  const merged = [...existing];
+  let added = 0;
+
+  for (const tx of incoming) {
+    const sig = signature(tx);
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      merged.push(tx);
+      added++;
+    }
+  }
+  return { transactions: merged, added, skipped: incoming.length - added };
+}

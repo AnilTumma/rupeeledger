@@ -4,13 +4,18 @@ import {
   buildSampleData,
   computeMonthlySummary,
   createTransaction,
+  csvToTransactions,
   evaluateBudgetProgress,
   filterTransactions,
   formatINR,
   getMonthKey,
+  hashPin,
+  isValidPin,
+  mergeTransactions,
   shiftMonthKey,
   transactionsToCSV,
-  validateImportData
+  validateImportData,
+  verifyPin
 } from "../budgetCore.js";
 
 test("formatINR formats Indian rupee amounts accurately", () => {
@@ -106,4 +111,53 @@ test("validateImportData sanitizes valid backups and rejects broken payloads", (
 
   assert.throws(() => validateImportData(null));
   assert.throws(() => validateImportData({ transactions: "invalid" }));
+});
+
+test("PIN validation, salted hashing, and verification work reliably", () => {
+  assert.equal(isValidPin("1234"), true);
+  assert.equal(isValidPin("123"), false);
+  assert.equal(isValidPin("12ab"), false);
+
+  const record = { salt: "salt_abc", hash: hashPin("2580", "salt_abc") };
+  assert.equal(verifyPin("2580", record), true);
+  assert.equal(verifyPin("0000", record), false);
+  assert.equal(verifyPin("2580", { salt: "other_salt", hash: record.hash }), false);
+  assert.throws(() => hashPin("12", "salt_abc"));
+});
+
+test("csvToTransactions round-trips exported CSV and parses custom formatted amounts", () => {
+  const original = [
+    createTransaction({ type: "income", amount: 65000, categoryId: "salary", date: "2026-12-01", note: "Monthly salary" }, "1"),
+    createTransaction({ type: "expense", amount: 250.5, categoryId: "food", date: "2026-12-05", note: 'Tea, "chai"' }, "2")
+  ];
+  const csv = transactionsToCSV(original);
+  const restored = csvToTransactions(csv);
+  assert.equal(restored.length, 2);
+  assert.equal(restored[0].type, "income");
+  assert.equal(restored[0].categoryId, "salary");
+  assert.equal(restored[0].amount, 65000);
+  assert.equal(restored[1].note, 'Tea, "chai"');
+  assert.equal(restored[1].amount, 250.5);
+
+  const customCsv = '\uFEFFDate,Type,Category,Amount (INR),Note\r\n2026-12-06,expense,UnknownCat,"₹1,250",Metro';
+  const parsedCustom = csvToTransactions(customCsv);
+  assert.equal(parsedCustom[0].categoryId, "other_expense");
+  assert.equal(parsedCustom[0].amount, 1250);
+
+  assert.throws(() => csvToTransactions("Date,Amount\n"));
+  assert.throws(() => csvToTransactions("Date,Type\n2026-12-01,expense"));
+});
+
+test("mergeTransactions skips exact duplicates and appends new entries", () => {
+  const existing = [
+    createTransaction({ type: "expense", amount: 500, categoryId: "food", date: "2026-12-05", note: "Lunch" }, "1")
+  ];
+  const incoming = [
+    createTransaction({ type: "expense", amount: 500, categoryId: "food", date: "2026-12-05", note: "Lunch" }, "csv_1"),
+    createTransaction({ type: "income", amount: 5000, categoryId: "freelance", date: "2026-12-06", note: "Design" }, "csv_2")
+  ];
+  const result = mergeTransactions(existing, incoming);
+  assert.equal(result.transactions.length, 2);
+  assert.equal(result.added, 1);
+  assert.equal(result.skipped, 1);
 });

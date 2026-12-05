@@ -28,10 +28,13 @@
             <p class="brand-subtitle" id="header-subtitle">Personal Budget</p>
           </div>
         </div>
-        <div class="month-switcher" aria-label="Select month">
-          <button type="button" class="icon-btn" id="prev-month-btn" aria-label="Previous month">‹</button>
-          <span class="month-label" id="current-month-label">December 2026</span>
-          <button type="button" class="icon-btn" id="next-month-btn" aria-label="Next month">›</button>
+        <div class="header-actions">
+          <button type="button" class="icon-btn lock-btn hidden" id="lock-app-btn" aria-label="Lock app" title="Lock app">🔒</button>
+          <div class="month-switcher" aria-label="Select month">
+            <button type="button" class="icon-btn" id="prev-month-btn" aria-label="Previous month">‹</button>
+            <span class="month-label" id="current-month-label">December 2026</span>
+            <button type="button" class="icon-btn" id="next-month-btn" aria-label="Next month">›</button>
+          </div>
         </div>
       </div>
     </header>
@@ -51,7 +54,10 @@
         <div class="hero-card">
           <div class="hero-top">
             <span class="hero-label">Net Balance (This Month)</span>
-            <span class="pill-badge" id="savings-rate-badge">0% saved</span>
+            <div class="hero-badges">
+              <button type="button" class="pill-btn hidden" id="toggle-income-btn">👁 Show</button>
+              <span class="pill-badge" id="savings-rate-badge">0% saved</span>
+            </div>
           </div>
           <div class="hero-amount" id="overview-net-balance">₹0</div>
           <div class="hero-stats">
@@ -166,12 +172,35 @@
         </div>
 
         <div class="card">
+          <h2>Privacy &amp; PIN Lock</h2>
+          <p class="helper-text" id="pin-status-text">Set a 4-digit PIN to lock the app and hide salary &amp; income.</p>
+          <div class="setting-toggles">
+            <label class="toggle-row">
+              <span>Require PIN when opening app</span>
+              <input type="checkbox" id="toggle-lock-on-open" class="switch-input" />
+            </label>
+            <label class="toggle-row">
+              <span>Hide Salary &amp; Income (PIN to view)</span>
+              <input type="checkbox" id="toggle-hide-income" class="switch-input" />
+            </label>
+          </div>
+          <div class="button-stack">
+            <button type="button" class="btn btn-primary" id="set-pin-btn">Set 4-Digit PIN</button>
+            <button type="button" class="btn btn-danger-outline hidden" id="remove-pin-btn">Remove PIN</button>
+          </div>
+        </div>
+
+        <div class="card">
           <h2>Data & Backups</h2>
           <p class="helper-text">
             Your entries are saved locally on this device. Export a backup occasionally so you never lose your history.
           </p>
           <div class="button-stack">
             <button type="button" class="btn btn-secondary" id="export-csv-btn">Export Month as CSV</button>
+            <label class="btn btn-secondary file-btn">
+              Restore from CSV
+              <input type="file" id="import-csv-input" accept=".csv,text/csv" hidden />
+            </label>
             <button type="button" class="btn btn-secondary" id="export-json-btn">Download Full Backup (JSON)</button>
             <label class="btn btn-secondary file-btn">
               Restore from Backup (JSON)
@@ -299,6 +328,53 @@
           <button type="submit" class="btn btn-primary">Save Limit</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- CSV Restore Mode Modal -->
+  <div class="modal-backdrop hidden" id="csv-restore-modal" role="dialog" aria-modal="true" aria-labelledby="csv-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="csv-modal-title">Restore from CSV</h2>
+        <button type="button" class="text-btn" id="close-csv-modal-btn" aria-label="Close">✕</button>
+      </div>
+      <p class="helper-text" id="csv-modal-desc">Found entries in your CSV file. How would you like to restore them?</p>
+      <div class="button-stack">
+        <button type="button" class="btn btn-primary" id="csv-merge-btn">Merge with Existing Entries</button>
+        <button type="button" class="btn btn-danger-outline" id="csv-replace-btn">Replace All Existing Entries</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN Keypad Overlay -->
+  <div class="pin-overlay hidden" id="pin-overlay" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+    <div class="pin-card">
+      <span class="brand-badge pin-badge">₹</span>
+      <h2 id="pin-title">Enter PIN</h2>
+      <p class="helper-text pin-subtitle" id="pin-subtitle">Enter your 4-digit PIN to unlock RupeeLedger.</p>
+      <div class="pin-dots" id="pin-dots" aria-label="PIN progress">
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+        <span class="pin-dot"></span>
+      </div>
+      <p class="form-error pin-error hidden" id="pin-error"></p>
+      <div class="pin-keypad" id="pin-keypad">
+        <button type="button" class="pin-key" data-pin-key="1">1</button>
+        <button type="button" class="pin-key" data-pin-key="2">2</button>
+        <button type="button" class="pin-key" data-pin-key="3">3</button>
+        <button type="button" class="pin-key" data-pin-key="4">4</button>
+        <button type="button" class="pin-key" data-pin-key="5">5</button>
+        <button type="button" class="pin-key" data-pin-key="6">6</button>
+        <button type="button" class="pin-key" data-pin-key="7">7</button>
+        <button type="button" class="pin-key" data-pin-key="8">8</button>
+        <button type="button" class="pin-key" data-pin-key="9">9</button>
+        <button type="button" class="pin-key pin-key-action" id="pin-cancel-btn">Cancel</button>
+        <button type="button" class="pin-key" data-pin-key="0">0</button>
+        <button type="button" class="pin-key pin-key-action" id="pin-backspace-btn" aria-label="Backspace">⌫</button>
+      </div>
+      <button type="button" class="link-btn pin-forgot-btn hidden" id="pin-forgot-btn">Forgot PIN? Reset App</button>
     </div>
   </div>
 
