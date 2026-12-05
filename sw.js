@@ -1,4 +1,4 @@
-const CACHE_NAME = "rupeeledger-v3";
+const CACHE_NAME = "rupeeledger-v4";
 const ASSETS = [
   "./",
   "./index.html",

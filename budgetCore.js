@@ -85,25 +85,62 @@ export function formatMonthLabel(monthKey) {
   return d.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 }
 
-export function getCategoryById(id) {
-  return CATEGORY_MAP.get(id) || CATEGORY_MAP.get("other_expense");
+export function getAllCategories(customCategories = []) {
+  return [...CATEGORIES, ...(Array.isArray(customCategories) ? customCategories : [])];
 }
 
-export function getCategoriesByType(type) {
-  return CATEGORIES.filter((c) => c.type === type);
+export function getCategoryById(id, customCategories = []) {
+  const all = getAllCategories(customCategories);
+  return all.find((c) => c.id === id) || CATEGORY_MAP.get("other_expense");
+}
+
+export function getCategoriesByType(type, customCategories = []) {
+  return getAllCategories(customCategories).filter((c) => c.type === type);
+}
+
+/**
+ * Validate and create a user-defined custom category.
+ */
+export function createCustomCategory(input, existingCategories = []) {
+  const type = input?.type === "income" ? "income" : "expense";
+  const name = typeof input?.name === "string" ? input.name.trim().replace(/\s+/g, " ") : "";
+  if (!name || name.length > 28) {
+    throw new Error("Category name must be between 1 and 28 characters.");
+  }
+
+  const duplicate = existingCategories.some(
+    (c) => c.type === type && c.name.toLowerCase() === name.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error(`"${name}" already exists in ${type} categories.`);
+  }
+
+  const rawEmoji = typeof input?.emoji === "string" ? input.emoji.trim() : "";
+  const emoji = rawEmoji ? Array.from(rawEmoji).slice(0, 2).join("") : type === "income" ? "💵" : "🏷️";
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 16) || "cat";
+  const id =
+    typeof input?.id === "string" && input.id.trim()
+      ? input.id.trim()
+      : `custom_${slug}_${Math.random().toString(36).slice(2, 6)}`;
+
+  return { id, name, emoji, type, custom: true };
 }
 
 /**
  * Validate and build a normalized transaction object.
  */
-export function createTransaction(input, existingId = null) {
+export function createTransaction(input, existingId = null, customCategories = []) {
   const type = input?.type === "income" ? "income" : "expense";
   const amount = Math.round(Number(input?.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error("Please enter a valid amount greater than ₹0.");
   }
 
-  const category = CATEGORY_MAP.get(input?.categoryId);
+  const category = getAllCategories(customCategories).find((c) => c.id === input?.categoryId);
   if (!category || category.type !== type) {
     throw new Error("Please select a valid category.");
   }
@@ -150,7 +187,10 @@ export function evaluateBudgetProgress(spent, limit) {
 /**
  * Filter and sort transactions newest-first.
  */
-export function filterTransactions(transactions, { monthKey, type = "all", categoryId = "all", query = "" } = {}) {
+export function filterTransactions(
+  transactions,
+  { monthKey, type = "all", categoryId = "all", query = "", customCategories = [] } = {}
+) {
   const q = String(query || "").trim().toLowerCase();
 
   return [...transactions]
@@ -159,7 +199,7 @@ export function filterTransactions(transactions, { monthKey, type = "all", categ
       if (type !== "all" && tx.type !== type) return false;
       if (categoryId !== "all" && tx.categoryId !== categoryId) return false;
       if (q) {
-        const cat = getCategoryById(tx.categoryId);
+        const cat = getCategoryById(tx.categoryId, customCategories);
         const haystack = `${tx.note || ""} ${cat.name}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
@@ -174,8 +214,13 @@ export function filterTransactions(transactions, { monthKey, type = "all", categ
 /**
  * Compute monthly totals, overall budget progress, and expense category breakdown.
  */
-export function computeMonthlySummary(transactions, budgets = { overall: 0, categories: {} }, monthKey) {
-  const monthlyTxs = filterTransactions(transactions, { monthKey });
+export function computeMonthlySummary(
+  transactions,
+  budgets = { overall: 0, categories: {} },
+  monthKey,
+  customCategories = []
+) {
+  const monthlyTxs = filterTransactions(transactions, { monthKey, customCategories });
 
   let incomeTotal = 0;
   let expenseTotal = 0;
@@ -197,7 +242,7 @@ export function computeMonthlySummary(transactions, budgets = { overall: 0, cate
 
   const overallBudget = evaluateBudgetProgress(expenseTotal, budgets?.overall || 0);
 
-  const expenseCategories = getCategoriesByType("expense");
+  const expenseCategories = getCategoriesByType("expense", customCategories);
   const categoryBreakdown = expenseCategories
     .map((cat) => {
       const spent = Math.round((spentByCategory.get(cat.id) || 0) * 100) / 100;
@@ -228,7 +273,7 @@ export function computeMonthlySummary(transactions, budgets = { overall: 0, cate
 /**
  * Convert transactions into a safe RFC-4180 CSV string.
  */
-export function transactionsToCSV(transactions) {
+export function transactionsToCSV(transactions, customCategories = []) {
   const escape = (val) => {
     const str = String(val ?? "");
     if (/[",\n\r]/.test(str)) {
@@ -239,7 +284,7 @@ export function transactionsToCSV(transactions) {
 
   const rows = [["Date", "Type", "Category", "Amount (INR)", "Note"]];
   for (const tx of transactions) {
-    const cat = getCategoryById(tx.categoryId);
+    const cat = getCategoryById(tx.categoryId, customCategories);
     rows.push([tx.date, tx.type, cat.name, tx.amount, tx.note || ""]);
   }
   return rows.map((row) => row.map(escape).join(",")).join("\n");
@@ -256,13 +301,27 @@ export function validateImportData(payload) {
     throw new Error("Backup file is missing transactions.");
   }
 
-  const transactions = payload.transactions.map((item) => createTransaction(item, item?.id || null));
+  const customCategories = [];
+  if (Array.isArray(payload.customCategories)) {
+    for (const item of payload.customCategories) {
+      try {
+        const created = createCustomCategory(item, [...CATEGORIES, ...customCategories]);
+        customCategories.push(created);
+      } catch {
+        // Skip invalid or duplicate custom category entries in backup
+      }
+    }
+  }
+
+  const transactions = payload.transactions.map((item) =>
+    createTransaction(item, item?.id || null, customCategories)
+  );
   const rawBudgets = payload.budgets && typeof payload.budgets === "object" ? payload.budgets : {};
   const overall = Math.max(0, Number(rawBudgets.overall) || 0);
   const categories = {};
 
   if (rawBudgets.categories && typeof rawBudgets.categories === "object") {
-    for (const cat of getCategoriesByType("expense")) {
+    for (const cat of getCategoriesByType("expense", customCategories)) {
       const val = Number(rawBudgets.categories[cat.id]);
       if (Number.isFinite(val) && val > 0) {
         categories[cat.id] = Math.round(val);
@@ -271,6 +330,7 @@ export function validateImportData(payload) {
   }
 
   return {
+    customCategories,
     transactions,
     budgets: { overall: Math.round(overall), categories }
   };
@@ -390,9 +450,9 @@ function parseCSVRows(csvText) {
   return rows;
 }
 
-function resolveCategoryId(rawCategory, type) {
+function resolveCategoryId(rawCategory, type, customCategories = []) {
   const needle = String(rawCategory || "").trim().toLowerCase();
-  const match = CATEGORIES.find(
+  const match = getAllCategories(customCategories).find(
     (c) =>
       c.type === type &&
       (c.id.toLowerCase() === needle || c.name.toLowerCase() === needle)
@@ -404,7 +464,7 @@ function resolveCategoryId(rawCategory, type) {
 /**
  * Parse and validate transactions from an exported or custom CSV file.
  */
-export function csvToTransactions(csvText) {
+export function csvToTransactions(csvText, customCategories = []) {
   const rows = parseCSVRows(csvText);
   if (rows.length < 2) {
     throw new Error("CSV file has no transaction rows to restore.");
@@ -427,14 +487,15 @@ export function csvToTransactions(csvText) {
     const rawType = typeIdx !== -1 ? String(cols[typeIdx] || "").toLowerCase() : "expense";
     const type = rawType === "income" ? "income" : "expense";
     const rawAmount = String(cols[amountIdx] || "").replace(/[₹,\s]/g, "");
-    const categoryId = resolveCategoryId(catIdx !== -1 ? cols[catIdx] : "", type);
+    const categoryId = resolveCategoryId(catIdx !== -1 ? cols[catIdx] : "", type, customCategories);
     const date = String(cols[dateIdx] || "").trim();
     const note = noteIdx !== -1 ? String(cols[noteIdx] || "") : "";
 
     try {
       const tx = createTransaction(
         { type, amount: rawAmount, categoryId, date, note },
-        `csv_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`
+        `csv_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+        customCategories
       );
       transactions.push(tx);
     } catch (err) {

@@ -975,3 +975,84 @@ input[type="text"] {
   font-size: 13px;
   color: var(--expense);
 }
+
+.modal-backdrop.top-modal {
+  z-index: 60;
+}
+
+.cat-chip-add {
+  border-style: dashed;
+  border-color: var(--primary);
+  color: var(--primary);
+  background: transparent;
+  justify-content: center;
+}
+
+.emoji-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.emoji-input {
+  width: 56px !important;
+  text-align: center;
+  font-size: 22px !important;
+  padding: 6px !important;
+  flex-shrink: 0;
+}
+
+.emoji-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.emoji-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 18px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.emoji-btn.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.custom-cat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.custom-cat-row:first-child {
+  margin-top: 10px;
+}
+
+.custom-cat-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-transform: capitalize;
+}
+
+.mini-danger-btn {
+  border: 1px solid #fecaca;
+  background: var(--expense-soft);
+  color: var(--expense);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}

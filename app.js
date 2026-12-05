@@ -1,11 +1,13 @@
 import {
   buildSampleData,
   computeMonthlySummary,
+  createCustomCategory,
   createTransaction,
   csvToTransactions,
   filterTransactions,
   formatINR,
   formatMonthLabel,
+  getAllCategories,
   getCategoriesByType,
   getCategoryById,
   getTodayDateString,
@@ -20,10 +22,12 @@ import {
 const STORAGE_KEY = "rupeeledger_state_v1";
 const PRIVACY_STORAGE_KEY = "rupeeledger_privacy_v1";
 const INSTALL_DISMISSED_KEY = "rupeeledger_install_dismissed_v1";
+const CATEGORY_EMOJI_PRESETS = ["☕", "🏋️", "✈️", "🐶", "🎓", "💡", "🧾", "🎁", "💼", "🏷️"];
 
 const state = {
   transactions: [],
   budgets: { overall: 0, categories: {} },
+  customCategories: [],
   privacy: { pinRecord: null, lockOnOpen: false, hideIncome: false },
   incomeUnlocked: false,
   pendingCsvTransactions: null,
@@ -31,7 +35,8 @@ const state = {
   activeTab: "overview",
   txFilters: { type: "all", categoryId: "all", query: "" },
   modalTxType: "expense",
-  modalCategoryId: "food"
+  modalCategoryId: "food",
+  newCatType: "expense"
 };
 
 const pinUi = {
@@ -94,12 +99,21 @@ const els = {
   budgetTargetKey: document.getElementById("budget-target-key"),
   budgetLimitInput: document.getElementById("budget-limit-input"),
 
-  // Settings / Privacy
+  // Settings / Privacy & Categories
   pinStatusText: document.getElementById("pin-status-text"),
   toggleLockOnOpen: document.getElementById("toggle-lock-on-open"),
   toggleHideIncome: document.getElementById("toggle-hide-income"),
   setPinBtn: document.getElementById("set-pin-btn"),
   removePinBtn: document.getElementById("remove-pin-btn"),
+  customCategoriesList: document.getElementById("custom-categories-list"),
+
+  // Category modal
+  categoryModal: document.getElementById("category-modal"),
+  categoryForm: document.getElementById("category-form"),
+  categoryNameInput: document.getElementById("category-name-input"),
+  categoryEmojiInput: document.getElementById("category-emoji-input"),
+  categoryEmojiPresets: document.getElementById("category-emoji-presets"),
+  categoryFormError: document.getElementById("category-form-error"),
 
   // CSV Restore modal
   csvRestoreModal: document.getElementById("csv-restore-modal"),
@@ -136,9 +150,11 @@ function loadState() {
     const parsed = validateImportData(JSON.parse(raw));
     state.transactions = parsed.transactions;
     state.budgets = parsed.budgets;
+    state.customCategories = parsed.customCategories || [];
   } catch {
     state.transactions = [];
     state.budgets = { overall: 0, categories: {} };
+    state.customCategories = [];
   }
 }
 
@@ -146,6 +162,7 @@ function saveState() {
   localStorage.setItem(
     STORAGE_KEY,
     JSON.stringify({
+      customCategories: state.customCategories,
       transactions: state.transactions,
       budgets: state.budgets
     })
@@ -212,7 +229,7 @@ function formatDisplayDate(dateStr) {
 }
 
 function createTransactionRow(tx) {
-  const cat = getCategoryById(tx.categoryId);
+  const cat = getCategoryById(tx.categoryId, state.customCategories);
   const maskedIncome = tx.type === "income" && isIncomeHidden();
   const btn = document.createElement("button");
   btn.type = "button";
@@ -362,6 +379,7 @@ function renderOverview(summary) {
 function renderTransactionsTab() {
   const filtered = filterTransactions(state.transactions, {
     monthKey: state.currentMonthKey,
+    customCategories: state.customCategories,
     ...state.txFilters
   });
 
@@ -430,13 +448,70 @@ function renderBudgetsTab(summary) {
 function populateCategoryFilter() {
   const prev = els.txCategoryFilter.value;
   const opts = [new Option("All categories", "all")];
-  for (const cat of [...getCategoriesByType("expense"), ...getCategoriesByType("income")]) {
+  for (const cat of [
+    ...getCategoriesByType("expense", state.customCategories),
+    ...getCategoriesByType("income", state.customCategories)
+  ]) {
     opts.push(new Option(`${cat.emoji} ${cat.name}`, cat.id));
   }
   els.txCategoryFilter.replaceChildren(...opts);
   if ([...els.txCategoryFilter.options].some((o) => o.value === prev)) {
     els.txCategoryFilter.value = prev;
   }
+}
+
+function renderCustomCategoriesSettings() {
+  if (state.customCategories.length === 0) {
+    renderEmptyState(els.customCategoriesList, "No custom categories added yet. Tap + Add to create one.");
+    return;
+  }
+
+  const rows = state.customCategories.map((cat) => {
+    const row = document.createElement("div");
+    row.className = "custom-cat-row";
+
+    const left = document.createElement("div");
+    left.className = "tx-left";
+
+    const emoji = document.createElement("span");
+    emoji.className = "tx-emoji";
+    emoji.textContent = cat.emoji;
+
+    const info = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "tx-title";
+    name.textContent = cat.name;
+    const meta = document.createElement("div");
+    meta.className = "custom-cat-meta";
+    meta.textContent = cat.type;
+    info.append(name, meta);
+    left.append(emoji, info);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "mini-danger-btn";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => {
+      if (!window.confirm(`Delete "${cat.name}"? Any entries in this category will move to Other.`)) return;
+      const fallbackId = cat.type === "income" ? "other_income" : "other_expense";
+      state.transactions = state.transactions.map((tx) =>
+        tx.categoryId === cat.id ? { ...tx, categoryId: fallbackId } : tx
+      );
+      delete state.budgets.categories[cat.id];
+      state.customCategories = state.customCategories.filter((c) => c.id !== cat.id);
+      if (state.txFilters.categoryId === cat.id) {
+        state.txFilters.categoryId = "all";
+      }
+      saveState();
+      renderAll();
+      showToast(`Deleted "${cat.name}"`);
+    });
+
+    row.append(left, delBtn);
+    return row;
+  });
+
+  els.customCategoriesList.replaceChildren(...rows);
 }
 
 function renderPrivacySettings() {
@@ -453,16 +528,23 @@ function renderPrivacySettings() {
 
 function renderAll() {
   els.monthLabel.textContent = formatMonthLabel(state.currentMonthKey);
-  const summary = computeMonthlySummary(state.transactions, state.budgets, state.currentMonthKey);
+  populateCategoryFilter();
+  const summary = computeMonthlySummary(
+    state.transactions,
+    state.budgets,
+    state.currentMonthKey,
+    state.customCategories
+  );
   renderOverview(summary);
   renderTransactionsTab();
   renderBudgetsTab(summary);
+  renderCustomCategoriesSettings();
   renderPrivacySettings();
 }
 
 // Transaction Modal
 function renderModalCategories() {
-  const cats = getCategoriesByType(state.modalTxType);
+  const cats = getCategoriesByType(state.modalTxType, state.customCategories);
   if (!cats.some((c) => c.id === state.modalCategoryId)) {
     state.modalCategoryId = cats[0].id;
   }
@@ -478,6 +560,13 @@ function renderModalCategories() {
     });
     return btn;
   });
+
+  const addChip = document.createElement("button");
+  addChip.type = "button";
+  addChip.className = "cat-chip cat-chip-add";
+  addChip.textContent = "+ New Category";
+  addChip.addEventListener("click", () => openCategoryModal(state.modalTxType));
+  chips.push(addChip);
 
   els.txCategoryGrid.replaceChildren(...chips);
 }
@@ -527,7 +616,7 @@ function openBudgetModal(targetKey) {
     els.budgetModalDesc.textContent = "Set your total monthly spending limit in ₹ (enter 0 to remove).";
     els.budgetLimitInput.value = state.budgets.overall || "";
   } else {
-    const cat = getCategoryById(targetKey);
+    const cat = getCategoryById(targetKey, state.customCategories);
     els.budgetModalTitle.textContent = `${cat.emoji} ${cat.name} Budget`;
     els.budgetModalDesc.textContent = `Set a monthly spending limit for ${cat.name} (enter 0 to remove).`;
     els.budgetLimitInput.value = state.budgets.categories[targetKey] || "";
@@ -538,6 +627,44 @@ function openBudgetModal(targetKey) {
 
 function closeBudgetModal() {
   els.budgetModal.classList.add("hidden");
+}
+
+// Add Custom Category Modal
+function renderEmojiPresets() {
+  const current = els.categoryEmojiInput.value.trim();
+  const btns = CATEGORY_EMOJI_PRESETS.map((emoji) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `emoji-btn ${current === emoji ? "selected" : ""}`;
+    btn.textContent = emoji;
+    btn.addEventListener("click", () => {
+      els.categoryEmojiInput.value = emoji;
+      renderEmojiPresets();
+    });
+    return btn;
+  });
+  els.categoryEmojiPresets.replaceChildren(...btns);
+}
+
+function setNewCategoryType(type) {
+  state.newCatType = type === "income" ? "income" : "expense";
+  document.querySelectorAll("[data-cat-type]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.catType === state.newCatType);
+  });
+}
+
+function openCategoryModal(defaultType = "expense") {
+  els.categoryFormError.classList.add("hidden");
+  els.categoryNameInput.value = "";
+  els.categoryEmojiInput.value = defaultType === "income" ? "💵" : "🏷️";
+  setNewCategoryType(defaultType);
+  renderEmojiPresets();
+  els.categoryModal.classList.remove("hidden");
+  setTimeout(() => els.categoryNameInput.focus(), 50);
+}
+
+function closeCategoryModal() {
+  els.categoryModal.classList.add("hidden");
 }
 
 // PIN Overlay Flow
@@ -756,7 +883,8 @@ function attachEvents() {
           note: els.txNote.value,
           createdAt: existing?.createdAt
         },
-        editId
+        editId,
+        state.customCategories
       );
 
       if (editId) {
@@ -784,6 +912,43 @@ function attachEvents() {
     closeTxModal();
     renderAll();
     showToast("Transaction deleted");
+  });
+
+  // Custom Category Modal
+  document.getElementById("budgets-add-category-btn").addEventListener("click", () => openCategoryModal("expense"));
+  document.getElementById("settings-add-category-btn").addEventListener("click", () => openCategoryModal("expense"));
+  document.getElementById("close-category-modal-btn").addEventListener("click", closeCategoryModal);
+  els.categoryModal.addEventListener("click", (e) => {
+    if (e.target === els.categoryModal) closeCategoryModal();
+  });
+  document.querySelectorAll("[data-cat-type]").forEach((btn) => {
+    btn.addEventListener("click", () => setNewCategoryType(btn.dataset.catType));
+  });
+  els.categoryEmojiInput.addEventListener("input", renderEmojiPresets);
+  els.categoryForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    try {
+      const cat = createCustomCategory(
+        {
+          type: state.newCatType,
+          name: els.categoryNameInput.value,
+          emoji: els.categoryEmojiInput.value
+        },
+        getAllCategories(state.customCategories)
+      );
+      state.customCategories.push(cat);
+      saveState();
+      closeCategoryModal();
+      if (!els.txModal.classList.contains("hidden")) {
+        state.modalCategoryId = cat.id;
+        setModalTxType(cat.type);
+      }
+      renderAll();
+      showToast(`Added "${cat.emoji} ${cat.name}"`);
+    } catch (err) {
+      els.categoryFormError.textContent = err.message;
+      els.categoryFormError.classList.remove("hidden");
+    }
   });
 
   // Budget Modal
@@ -943,6 +1108,7 @@ function attachEvents() {
     if (!window.confirm("Forgot PIN? This will remove your PIN and clear saved local data on this device.")) return;
     state.transactions = [];
     state.budgets = { overall: 0, categories: {} };
+    state.customCategories = [];
     state.privacy = { pinRecord: null, lockOnOpen: false, hideIncome: false };
     state.incomeUnlocked = false;
     saveState();
@@ -966,12 +1132,19 @@ function attachEvents() {
 
   // Settings: Export / Import / Sample / Clear
   document.getElementById("export-csv-btn").addEventListener("click", () => {
-    const monthly = filterTransactions(state.transactions, { monthKey: state.currentMonthKey });
+    const monthly = filterTransactions(state.transactions, {
+      monthKey: state.currentMonthKey,
+      customCategories: state.customCategories
+    });
     if (monthly.length === 0) {
       showToast("No entries in this month to export");
       return;
     }
-    downloadFile(`rupeeledger-${state.currentMonthKey}.csv`, transactionsToCSV(monthly), "text/csv;charset=utf-8");
+    downloadFile(
+      `rupeeledger-${state.currentMonthKey}.csv`,
+      transactionsToCSV(monthly, state.customCategories),
+      "text/csv;charset=utf-8"
+    );
     showToast("CSV exported");
   });
 
@@ -980,7 +1153,7 @@ function attachEvents() {
     if (!file) return;
     try {
       const text = await file.text();
-      const imported = csvToTransactions(text);
+      const imported = csvToTransactions(text, state.customCategories);
       if (state.transactions.length === 0) {
         applyCsvTransactions(imported, "replace");
       } else {
@@ -1013,7 +1186,15 @@ function attachEvents() {
   });
 
   document.getElementById("export-json-btn").addEventListener("click", () => {
-    const payload = JSON.stringify({ transactions: state.transactions, budgets: state.budgets }, null, 2);
+    const payload = JSON.stringify(
+      {
+        customCategories: state.customCategories,
+        transactions: state.transactions,
+        budgets: state.budgets
+      },
+      null,
+      2
+    );
     downloadFile(`rupeeledger-backup-${getTodayDateString()}.json`, payload, "application/json");
     showToast("Backup downloaded");
   });
@@ -1024,6 +1205,7 @@ function attachEvents() {
     try {
       const text = await file.text();
       const validated = validateImportData(JSON.parse(text));
+      state.customCategories = validated.customCategories || [];
       state.transactions = validated.transactions;
       state.budgets = validated.budgets;
       saveState();
@@ -1047,9 +1229,10 @@ function attachEvents() {
   });
 
   document.getElementById("clear-data-btn").addEventListener("click", () => {
-    if (!window.confirm("Clear all transactions and budgets on this device?")) return;
+    if (!window.confirm("Clear all transactions, budgets, and custom categories on this device?")) return;
     state.transactions = [];
     state.budgets = { overall: 0, categories: {} };
+    state.customCategories = [];
     saveState();
     renderAll();
     showToast("All data cleared");

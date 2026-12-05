@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildSampleData,
+  CATEGORIES,
   computeMonthlySummary,
+  createCustomCategory,
   createTransaction,
   csvToTransactions,
   evaluateBudgetProgress,
   filterTransactions,
   formatINR,
+  getAllCategories,
   getMonthKey,
   hashPin,
   isValidPin,
@@ -160,4 +163,49 @@ test("mergeTransactions skips exact duplicates and appends new entries", () => {
   assert.equal(result.transactions.length, 2);
   assert.equal(result.added, 1);
   assert.equal(result.skipped, 1);
+});
+
+test("custom categories work across transactions, budgets, CSV, and JSON backups", () => {
+  const customCat = createCustomCategory(
+    { type: "expense", name: "  Coffee   Club ", emoji: "☕" },
+    CATEGORIES
+  );
+  assert.equal(customCat.name, "Coffee Club");
+  assert.equal(customCat.emoji, "☕");
+  assert.equal(customCat.custom, true);
+
+  assert.throws(() =>
+    createCustomCategory({ type: "expense", name: "Food & Dining" }, CATEGORIES)
+  );
+  assert.throws(() => createCustomCategory({ type: "expense", name: "   " }, CATEGORIES));
+
+  const customCategories = [customCat];
+  const tx = createTransaction(
+    { type: "expense", amount: 180, categoryId: customCat.id, date: "2026-12-05", note: "Latte" },
+    "tx_custom_1",
+    customCategories
+  );
+  const summary = computeMonthlySummary(
+    [tx],
+    { overall: 1000, categories: { [customCat.id]: 500 } },
+    "2026-12",
+    customCategories
+  );
+  const row = summary.categoryBreakdown.find((c) => c.category.id === customCat.id);
+  assert.equal(row.spent, 180);
+  assert.equal(row.limit, 500);
+
+  const csv = transactionsToCSV([tx], customCategories);
+  assert.match(csv, /Coffee Club/);
+  const parsedCsv = csvToTransactions(csv, customCategories);
+  assert.equal(parsedCsv[0].categoryId, customCat.id);
+
+  const backup = validateImportData({
+    customCategories,
+    transactions: [tx],
+    budgets: { overall: 1000, categories: { [customCat.id]: 500 } }
+  });
+  assert.equal(backup.customCategories.length, 1);
+  assert.equal(backup.budgets.categories[customCat.id], 500);
+  assert.equal(getAllCategories(backup.customCategories).some((c) => c.id === customCat.id), true);
 });
