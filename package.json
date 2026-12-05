@@ -1,0 +1,11 @@
+{
+  "name": "rupeeledger-budget-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal budget tracker mobile web app (PWA) in INR",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js"
+  }
+}

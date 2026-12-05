@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>RupeeLedger — Personal Budget</title>
+
+  <!-- PWA & iOS Safari Home Screen support -->
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="RupeeLedger" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-header">
+      <div class="header-row">
+        <div class="brand">
+          <span class="brand-badge">₹</span>
+          <div>
+            <h1 class="brand-title">RupeeLedger</h1>
+            <p class="brand-subtitle" id="header-subtitle">Personal Budget</p>
+          </div>
+        </div>
+        <div class="month-switcher" aria-label="Select month">
+          <button type="button" class="icon-btn" id="prev-month-btn" aria-label="Previous month">‹</button>
+          <span class="month-label" id="current-month-label">December 2026</span>
+          <button type="button" class="icon-btn" id="next-month-btn" aria-label="Next month">›</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main class="main-content" id="main-content">
+      <!-- Overview Tab -->
+      <section class="tab-panel active" id="tab-overview" aria-labelledby="nav-overview">
+        <div id="install-banner" class="info-banner hidden">
+          <div class="info-banner-text">
+            <strong>Install on iPhone:</strong> Tap <strong>Share</strong> in Safari, then choose <strong>Add to Home Screen</strong>.
+          </div>
+          <button type="button" class="text-btn" id="dismiss-install-btn" aria-label="Dismiss tip">✕</button>
+        </div>
+
+        <!-- Net Summary Hero Card -->
+        <div class="hero-card">
+          <div class="hero-top">
+            <span class="hero-label">Net Balance (This Month)</span>
+            <span class="pill-badge" id="savings-rate-badge">0% saved</span>
+          </div>
+          <div class="hero-amount" id="overview-net-balance">₹0</div>
+          <div class="hero-stats">
+            <div class="stat-box income">
+              <span class="stat-label">↓ Income</span>
+              <strong class="stat-value" id="overview-income">₹0</strong>
+            </div>
+            <div class="stat-box expense">
+              <span class="stat-label">↑ Expenses</span>
+              <strong class="stat-value" id="overview-expenses">₹0</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- Monthly Budget Progress Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Monthly Budget</h2>
+            <button type="button" class="link-btn" id="edit-overall-budget-btn">Set limit</button>
+          </div>
+          <div id="overall-budget-section">
+            <div class="budget-meta">
+              <span id="overall-budget-spent">₹0 spent</span>
+              <span id="overall-budget-limit">No limit set</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="overall-budget-bar" style="width: 0%"></div>
+            </div>
+            <p class="helper-text" id="overall-budget-status">Tap "Set limit" to track your monthly spending target.</p>
+          </div>
+        </div>
+
+        <!-- Category Spending Breakdown -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Spending by Category</h2>
+            <button type="button" class="link-btn" id="goto-budgets-btn">Manage</button>
+          </div>
+          <div id="category-breakdown-list" class="stack-list"></div>
+        </div>
+
+        <!-- Recent Transactions -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Recent Activity</h2>
+            <button type="button" class="link-btn" id="goto-transactions-btn">See all</button>
+          </div>
+          <div id="recent-transactions-list" class="tx-list"></div>
+        </div>
+      </section>
+
+      <!-- Transactions Tab -->
+      <section class="tab-panel" id="tab-transactions" aria-labelledby="nav-transactions">
+        <div class="filter-bar">
+          <input
+            type="search"
+            id="tx-search-input"
+            class="search-input"
+            placeholder="Search notes or category..."
+            aria-label="Search transactions"
+          />
+          <div class="filter-row">
+            <div class="segmented" role="group" aria-label="Filter by type">
+              <button type="button" class="seg-btn active" data-type="all">All</button>
+              <button type="button" class="seg-btn" data-type="expense">Expenses</button>
+              <button type="button" class="seg-btn" data-type="income">Income</button>
+            </div>
+            <select id="tx-category-filter" class="select-input" aria-label="Filter by category">
+              <option value="all">All categories</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 id="tx-count-heading">Transactions</h2>
+            <span class="muted-label" id="tx-filtered-total">₹0</span>
+          </div>
+          <div id="all-transactions-list" class="tx-list"></div>
+        </div>
+      </section>
+
+      <!-- Budgets Tab -->
+      <section class="tab-panel" id="tab-budgets" aria-labelledby="nav-budgets">
+        <div class="card">
+          <div class="card-header">
+            <h2>Overall Monthly Limit</h2>
+            <button type="button" class="link-btn" id="budgets-edit-overall-btn">Edit</button>
+          </div>
+          <p class="helper-text" id="budgets-overall-summary">Set an overall monthly spending cap in ₹.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Category Budgets</h2>
+            <span class="muted-label">Tap to edit</span>
+          </div>
+          <div id="budget-categories-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <!-- Settings Tab -->
+      <section class="tab-panel" id="tab-settings" aria-labelledby="nav-settings">
+        <div class="card">
+          <h2>Add to iPhone Home Screen</h2>
+          <ol class="steps-list">
+            <li>Open this app in <strong>Safari</strong> on your iPhone.</li>
+            <li>Tap the <strong>Share</strong> button (square with up arrow).</li>
+            <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+            <li>Tap <strong>Add</strong> — it will launch full-screen like a native app.</li>
+          </ol>
+        </div>
+
+        <div class="card">
+          <h2>Data & Backups</h2>
+          <p class="helper-text">
+            Your entries are saved locally on this device. Export a backup occasionally so you never lose your history.
+          </p>
+          <div class="button-stack">
+            <button type="button" class="btn btn-secondary" id="export-csv-btn">Export Month as CSV</button>
+            <button type="button" class="btn btn-secondary" id="export-json-btn">Download Full Backup (JSON)</button>
+            <label class="btn btn-secondary file-btn">
+              Restore from Backup (JSON)
+              <input type="file" id="import-json-input" accept="application/json,.json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Practice & Reset</h2>
+          <div class="button-stack">
+            <button type="button" class="btn btn-outline" id="load-sample-btn">Load Sample Data</button>
+            <button type="button" class="btn btn-danger-outline" id="clear-data-btn">Clear All Data</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Bar -->
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-btn active" id="nav-overview" data-tab="overview">
+        <span class="nav-icon">📊</span>
+        <span class="nav-label">Overview</span>
+      </button>
+      <button type="button" class="nav-btn" id="nav-transactions" data-tab="transactions">
+        <span class="nav-icon">🧾</span>
+        <span class="nav-label">History</span>
+      </button>
+      <button type="button" class="add-fab" id="open-add-tx-btn" aria-label="Add transaction">+</button>
+      <button type="button" class="nav-btn" id="nav-budgets" data-tab="budgets">
+        <span class="nav-icon">🎯</span>
+        <span class="nav-label">Budgets</span>
+      </button>
+      <button type="button" class="nav-btn" id="nav-settings" data-tab="settings">
+        <span class="nav-icon">⚙️</span>
+        <span class="nav-label">Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Add / Edit Transaction Sheet -->
+  <div class="modal-backdrop hidden" id="tx-modal" role="dialog" aria-modal="true" aria-labelledby="tx-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="tx-modal-title">Add Transaction</h2>
+        <button type="button" class="text-btn" id="close-tx-modal-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="tx-form" class="modal-form">
+        <input type="hidden" id="tx-edit-id" value="" />
+        <div class="segmented full-width" role="group" aria-label="Transaction type">
+          <button type="button" class="seg-btn active" data-tx-type="expense" id="type-expense-btn">Expense</button>
+          <button type="button" class="seg-btn" data-tx-type="income" id="type-income-btn">Income</button>
+        </div>
+
+        <label class="field">
+          <span class="field-label">Amount (₹)</span>
+          <div class="amount-input-wrap">
+            <span class="currency-prefix">₹</span>
+            <input
+              type="number"
+              id="tx-amount"
+              inputmode="decimal"
+              step="0.01"
+              min="0.01"
+              placeholder="0"
+              required
+            />
+          </div>
+        </label>
+
+        <div class="field">
+          <span class="field-label">Category</span>
+          <div id="tx-category-grid" class="category-grid"></div>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">Date</span>
+            <input type="date" id="tx-date" required />
+          </label>
+          <label class="field">
+            <span class="field-label">Note (optional)</span>
+            <input type="text" id="tx-note" maxlength="80" placeholder="e.g. Groceries, Metro" />
+          </label>
+        </div>
+
+        <p class="form-error hidden" id="tx-form-error"></p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-danger-outline hidden" id="delete-tx-btn">Delete</button>
+          <button type="submit" class="btn btn-primary" id="save-tx-btn">Save Transaction</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Set Budget Modal -->
+  <div class="modal-backdrop hidden" id="budget-modal" role="dialog" aria-modal="true" aria-labelledby="budget-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="budget-modal-title">Set Monthly Budget</h2>
+        <button type="button" class="text-btn" id="close-budget-modal-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="budget-form" class="modal-form">
+        <input type="hidden" id="budget-target-key" value="overall" />
+        <p class="helper-text" id="budget-modal-desc">Enter your monthly limit in ₹ (leave 0 to remove limit).</p>
+        <label class="field">
+          <span class="field-label">Monthly Limit (₹)</span>
+          <div class="amount-input-wrap">
+            <span class="currency-prefix">₹</span>
+            <input
+              type="number"
+              id="budget-limit-input"
+              inputmode="numeric"
+              step="1"
+              min="0"
+              placeholder="e.g. 5000"
+              required
+            />
+          </div>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary">Save Limit</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
