@@ -4,7 +4,7 @@
  * To enable "Sign in with Google" (Google Drive sync) for all users:
  * 1. Open https://console.cloud.google.com/ and create/select a project.
  * 2. Enable the "Google Drive API" under APIs & Services -> Library.
- * 3. Configure OAuth Consent Screen (External, add drive.appdata scope).
+ * 3. Configure OAuth Consent Screen (External, add drive.file scope).
  * 4. Create Credentials -> OAuth client ID -> Web application:
  *    - Authorized JavaScript origins:
  *        https://aniltumma.github.io

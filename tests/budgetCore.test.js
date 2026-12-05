@@ -397,14 +397,25 @@ test("cloudSync GitHub Gist adapter connects, pushes, and pulls via mocked fetch
   }
 });
 
-test("cloudSync Google Drive adapter pushes and pulls via mocked Drive API", async () => {
+test("cloudSync Google Drive adapter pushes and pulls via visible RupeeLedger folder", async () => {
   const originalFetch = globalThis.fetch;
   let storedJson = null;
+  let folderCreated = false;
 
   globalThis.fetch = async (url, opts = {}) => {
     const method = opts.method || "GET";
-    if (url.startsWith("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder")) {
+    if (url.startsWith("https://www.googleapis.com/drive/v3/files?q=") && method === "GET") {
+      if (url.includes("application%2Fvnd.google-apps.folder")) {
+        return new Response(
+          JSON.stringify({ files: folderCreated ? [{ id: "folder_1", name: "RupeeLedger" }] : [] }),
+          { status: 200 }
+        );
+      }
       return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    }
+    if (url === "https://www.googleapis.com/drive/v3/files?fields=id" && method === "POST") {
+      folderCreated = true;
+      return new Response(JSON.stringify({ id: "folder_1" }), { status: 200 });
     }
     if (url.startsWith("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart") && method === "POST") {
       const marker = "Content-Type: application/json\r\n\r\n";
@@ -427,6 +438,8 @@ test("cloudSync Google Drive adapter pushes and pulls via mocked Drive API", asy
       credentials: {
         clientId: "test-client-id",
         email: "user@gmail.com",
+        storageMode: "drive-folder",
+        folderId: "",
         fileId: "",
         accessToken: "ya29.test",
         expiresAt: Date.now() + 3600000
@@ -444,6 +457,7 @@ test("cloudSync Google Drive adapter pushes and pulls via mocked Drive API", asy
       updatedAt: 12345
     };
     const updatedAcc = await pushCloudState(account, payload);
+    assert.equal(updatedAcc.credentials.folderId, "folder_1");
     assert.equal(updatedAcc.credentials.fileId, "drive_file_1");
 
     const pulled = await pullCloudState(updatedAcc);

@@ -7,7 +7,7 @@ export const CLOUD_PROVIDERS = {
     id: "google-drive",
     name: "Google Drive",
     badge: "Google Sign-In",
-    summary: "Sign in with your Google account to sync privately in your Google Drive App Data folder."
+    summary: "Sign in with your Google account to sync inside My Drive -> RupeeLedger -> rupeeledger-sync.json."
   },
   "github-gist": {
     id: "github-gist",
@@ -356,10 +356,13 @@ async function pushFirebase(account, payload) {
   return fresh;
 }
 
-// --- Google Drive (App Data Folder) Adapter ---
+// --- Google Drive (Visible My Drive / RupeeLedger Folder) Adapter ---
+
+const DRIVE_FOLDER_NAME = "RupeeLedger";
+const DRIVE_STORAGE_MODE = "drive-folder";
 
 const GOOGLE_SCOPES = [
-  "https://www.googleapis.com/auth/drive.appdata",
+  "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/userinfo.email",
   "https://www.googleapis.com/auth/userinfo.profile"
 ].join(" ");
@@ -419,13 +422,49 @@ async function requestGoogleDriveToken({ clientId, prompt = "select_account", lo
   });
 }
 
-async function findGoogleDriveSyncFileId(accessToken) {
-  const query = encodeURIComponent(`name='${GIST_FILENAME}' and trashed=false`);
+async function findOrCreateRupeeLedgerFolder(accessToken, createIfMissing = false) {
+  const query = encodeURIComponent(
+    `mimeType='application/vnd.google-apps.folder' and name='${DRIVE_FOLDER_NAME}' and 'root' in parents and trashed=false`
+  );
   const list = await requestJson(
-    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id,name)`,
+    `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
-  return list?.files?.[0]?.id || "";
+  if (list?.files?.[0]?.id) {
+    return list.files[0].id;
+  }
+  if (!createIfMissing) return "";
+
+  const created = await requestJson("https://www.googleapis.com/drive/v3/files?fields=id", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      name: DRIVE_FOLDER_NAME,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: ["root"]
+    })
+  });
+  return created.id;
+}
+
+async function findGoogleDriveSyncFile(accessToken, folderId = "") {
+  if (folderId) {
+    const query = encodeURIComponent(
+      `name='${GIST_FILENAME}' and '${folderId}' in parents and trashed=false`
+    );
+    const list = await requestJson(
+      `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    return list?.files?.[0]?.id || "";
+  }
+  const resolvedFolderId = await findOrCreateRupeeLedgerFolder(accessToken, false);
+  if (!resolvedFolderId) return { folderId: "", fileId: "" };
+  const fileId = await findGoogleDriveSyncFile(accessToken, resolvedFolderId);
+  return { folderId: resolvedFolderId, fileId };
 }
 
 async function connectGoogleDrive({ clientId, prompt = "select_account", label = "" }) {
@@ -433,7 +472,7 @@ async function connectGoogleDrive({ clientId, prompt = "select_account", label =
   const profile = await requestJson("https://www.googleapis.com/oauth2/v3/userinfo", {
     headers: { Authorization: `Bearer ${tokenInfo.accessToken}` }
   });
-  const fileId = await findGoogleDriveSyncFileId(tokenInfo.accessToken);
+  const { folderId, fileId } = await findGoogleDriveSyncFile(tokenInfo.accessToken);
 
   return {
     provider: "google-drive",
@@ -442,6 +481,8 @@ async function connectGoogleDrive({ clientId, prompt = "select_account", label =
       clientId: String(clientId).trim(),
       email: profile.email || "",
       name: profile.name || profile.email || "Google User",
+      storageMode: DRIVE_STORAGE_MODE,
+      folderId,
       fileId,
       accessToken: tokenInfo.accessToken,
       expiresAt: tokenInfo.expiresAt
@@ -451,35 +492,50 @@ async function connectGoogleDrive({ clientId, prompt = "select_account", label =
 
 async function ensureGoogleToken(account) {
   const c = account.credentials || {};
-  if (c.accessToken && c.expiresAt && Date.now() < c.expiresAt - 60000) {
+  if (
+    c.storageMode === DRIVE_STORAGE_MODE &&
+    c.accessToken &&
+    c.expiresAt &&
+    Date.now() < c.expiresAt - 60000
+  ) {
     return account;
   }
   try {
     const refreshed = await requestGoogleDriveToken({
       clientId: c.clientId,
-      prompt: "",
+      prompt: c.storageMode === DRIVE_STORAGE_MODE ? "" : "consent",
       loginHint: c.email
     });
     return {
       ...account,
       credentials: {
         ...c,
+        storageMode: DRIVE_STORAGE_MODE,
+        folderId: c.storageMode === DRIVE_STORAGE_MODE ? c.folderId || "" : "",
+        fileId: c.storageMode === DRIVE_STORAGE_MODE ? c.fileId || "" : "",
         accessToken: refreshed.accessToken,
         expiresAt: refreshed.expiresAt
       }
     };
   } catch {
-    throw new Error("Google session expired. Tap Reconnect Google in Settings.");
+    throw new Error("Google permission/session update needed. Tap Reconnect Google Drive in Settings.");
   }
 }
 
 async function pullGoogleDrive(account) {
   let fresh = await ensureGoogleToken(account);
-  let { fileId, accessToken } = fresh.credentials;
+  let { folderId, fileId, accessToken } = fresh.credentials;
   if (!fileId) {
-    fileId = await findGoogleDriveSyncFileId(accessToken);
-    if (!fileId) return { state: null, account: fresh };
-    fresh = { ...fresh, credentials: { ...fresh.credentials, fileId } };
+    const found = await findGoogleDriveSyncFile(accessToken);
+    folderId = found.folderId;
+    fileId = found.fileId;
+    if (!fileId) {
+      if (folderId) {
+        fresh = { ...fresh, credentials: { ...fresh.credentials, folderId } };
+      }
+      return { state: null, account: fresh };
+    }
+    fresh = { ...fresh, credentials: { ...fresh.credentials, folderId, fileId } };
   }
 
   try {
@@ -489,33 +545,45 @@ async function pullGoogleDrive(account) {
     );
     return { state: validateImportData(raw), account: fresh };
   } catch (err) {
-    if (err.status === 404) return { state: null, account: fresh };
+    if (err.status === 404) {
+      fresh = { ...fresh, credentials: { ...fresh.credentials, fileId: "" } };
+      return { state: null, account: fresh };
+    }
     throw err;
   }
 }
 
 async function pushGoogleDrive(account, payload) {
   let fresh = await ensureGoogleToken(account);
-  const { fileId, accessToken } = fresh.credentials;
+  let { folderId, fileId, accessToken } = fresh.credentials;
   const jsonText = JSON.stringify(payload, null, 2);
 
   if (fileId) {
-    await requestJson(
-      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
-      {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json"
-        },
-        body: jsonText
-      }
-    );
-    return fresh;
+    try {
+      await requestJson(
+        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
+        {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json"
+          },
+          body: jsonText
+        }
+      );
+      return fresh;
+    } catch (err) {
+      if (err.status !== 404) throw err;
+      fileId = "";
+    }
+  }
+
+  if (!folderId) {
+    folderId = await findOrCreateRupeeLedgerFolder(accessToken, true);
   }
 
   const boundary = `rupeeledger_${Date.now()}`;
-  const metadata = JSON.stringify({ name: GIST_FILENAME, parents: ["appDataFolder"] });
+  const metadata = JSON.stringify({ name: GIST_FILENAME, parents: [folderId] });
   const multipartBody =
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
     `--${boundary}\r\nContent-Type: application/json\r\n\r\n${jsonText}\r\n` +
@@ -537,6 +605,8 @@ async function pushGoogleDrive(account, payload) {
     ...fresh,
     credentials: {
       ...fresh.credentials,
+      storageMode: DRIVE_STORAGE_MODE,
+      folderId,
       fileId: created.id
     }
   };
