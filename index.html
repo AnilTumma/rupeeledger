@@ -90,6 +90,26 @@
           </div>
         </div>
 
+        <!-- Yearly Expenses Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2 id="yearly-card-title">Yearly Expenses (2026)</h2>
+            <div class="yearly-header-actions">
+              <button type="button" class="link-btn" id="edit-yearly-budget-btn">Set limit</button>
+              <button type="button" class="link-btn" id="add-yearly-tx-btn">+ Add</button>
+            </div>
+          </div>
+          <div class="yearly-total-row">
+            <span class="yearly-total-amount" id="yearly-total-amount">₹0</span>
+            <span class="muted-label" id="yearly-budget-limit">No yearly limit set</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="yearly-budget-bar" style="width: 0%"></div>
+          </div>
+          <p class="helper-text" id="yearly-budget-status">Separate from monthly expenses — ideal for annual bills, insurance, or trips.</p>
+          <div id="yearly-transactions-list" class="tx-list yearly-list"></div>
+        </div>
+
         <!-- Category Spending Breakdown -->
         <div class="card">
           <div class="card-header">
@@ -124,6 +144,7 @@
               <button type="button" class="seg-btn active" data-type="all">All</button>
               <button type="button" class="seg-btn" data-type="expense">Expenses</button>
               <button type="button" class="seg-btn" data-type="income">Income</button>
+              <button type="button" class="seg-btn" data-type="yearly">Yearly</button>
             </div>
             <select id="tx-category-filter" class="select-input" aria-label="Filter by category">
               <option value="all">All categories</option>
@@ -148,6 +169,14 @@
             <button type="button" class="link-btn" id="budgets-edit-overall-btn">Edit</button>
           </div>
           <p class="helper-text" id="budgets-overall-summary">Set an overall monthly spending cap in ₹.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 id="budgets-yearly-heading">Yearly Expense Limit (2026)</h2>
+            <button type="button" class="link-btn" id="budgets-edit-yearly-btn">Edit</button>
+          </div>
+          <p class="helper-text" id="budgets-yearly-summary">Set an annual limit for yearly-only expenses in ₹.</p>
         </div>
 
         <div class="card">
@@ -263,6 +292,15 @@
         <div class="segmented full-width" role="group" aria-label="Transaction type">
           <button type="button" class="seg-btn active" data-tx-type="expense" id="type-expense-btn">Expense</button>
           <button type="button" class="seg-btn" data-tx-type="income" id="type-income-btn">Income</button>
+        </div>
+
+        <div class="field" id="tx-scope-field">
+          <span class="field-label">Expense Tracking</span>
+          <div class="segmented full-width" role="group" aria-label="Expense tracking scope">
+            <button type="button" class="seg-btn active" data-tx-scope="monthly" id="scope-monthly-btn">Monthly</button>
+            <button type="button" class="seg-btn" data-tx-scope="yearly" id="scope-yearly-btn">Yearly Only</button>
+          </div>
+          <p class="helper-text hidden" id="tx-scope-hint">Excluded from monthly expenses &amp; monthly budgets; tracked under Yearly Expenses.</p>
         </div>
 
         <label class="field">

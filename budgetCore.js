@@ -150,12 +150,14 @@ export function createTransaction(input, existingId = null, customCategories = [
     throw new Error("Please choose a valid date.");
   }
 
+  const scope = type === "expense" && input?.scope === "yearly" ? "yearly" : "monthly";
   const note = typeof input?.note === "string" ? input.note.trim().slice(0, 80) : "";
   const id = existingId || `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   return {
     id,
     type,
+    scope,
     amount,
     categoryId: category.id,
     date,
@@ -189,14 +191,21 @@ export function evaluateBudgetProgress(spent, limit) {
  */
 export function filterTransactions(
   transactions,
-  { monthKey, type = "all", categoryId = "all", query = "", customCategories = [] } = {}
+  { monthKey, yearKey, type = "all", scope = "all", categoryId = "all", query = "", customCategories = [] } = {}
 ) {
   const q = String(query || "").trim().toLowerCase();
 
   return [...transactions]
     .filter((tx) => {
+      const txScope = tx.scope === "yearly" ? "yearly" : "monthly";
       if (monthKey && getMonthKey(tx.date) !== monthKey) return false;
-      if (type !== "all" && tx.type !== type) return false;
+      if (yearKey && String(tx.date || "").slice(0, 4) !== String(yearKey)) return false;
+      if (scope !== "all" && txScope !== scope) return false;
+      if (type === "yearly") {
+        if (tx.type !== "expense" || txScope !== "yearly") return false;
+      } else if (type !== "all" && tx.type !== type) {
+        return false;
+      }
       if (categoryId !== "all" && tx.categoryId !== categoryId) return false;
       if (q) {
         const cat = getCategoryById(tx.categoryId, customCategories);
@@ -213,14 +222,19 @@ export function filterTransactions(
 
 /**
  * Compute monthly totals, overall budget progress, and expense category breakdown.
+ * Yearly-scoped expenses are excluded from monthly totals.
  */
 export function computeMonthlySummary(
   transactions,
-  budgets = { overall: 0, categories: {} },
+  budgets = { overall: 0, yearly: 0, categories: {} },
   monthKey,
   customCategories = []
 ) {
-  const monthlyTxs = filterTransactions(transactions, { monthKey, customCategories });
+  const monthlyTxs = filterTransactions(transactions, {
+    monthKey,
+    scope: "monthly",
+    customCategories
+  });
 
   let incomeTotal = 0;
   let expenseTotal = 0;
@@ -271,6 +285,48 @@ export function computeMonthlySummary(
 }
 
 /**
+ * Compute yearly-scoped expense totals and category breakdown for the selected year.
+ */
+export function computeYearlySummary(
+  transactions,
+  budgets = { overall: 0, yearly: 0, categories: {} },
+  yearKey,
+  customCategories = []
+) {
+  const yearlyTxs = filterTransactions(transactions, {
+    yearKey,
+    type: "yearly",
+    customCategories
+  });
+
+  let yearlyExpenseTotal = 0;
+  const spentByCategory = new Map();
+  for (const tx of yearlyTxs) {
+    yearlyExpenseTotal += tx.amount;
+    spentByCategory.set(tx.categoryId, (spentByCategory.get(tx.categoryId) || 0) + tx.amount);
+  }
+  yearlyExpenseTotal = Math.round(yearlyExpenseTotal * 100) / 100;
+
+  const yearlyBudget = evaluateBudgetProgress(yearlyExpenseTotal, budgets?.yearly || 0);
+  const categoryBreakdown = getCategoriesByType("expense", customCategories)
+    .map((cat) => {
+      const spent = Math.round((spentByCategory.get(cat.id) || 0) * 100) / 100;
+      const shareOfSpend = yearlyExpenseTotal > 0 ? Math.round((spent / yearlyExpenseTotal) * 100) : 0;
+      return { category: cat, spent, shareOfSpend };
+    })
+    .filter((item) => item.spent > 0)
+    .sort((a, b) => b.spent - a.spent);
+
+  return {
+    yearKey: String(yearKey),
+    yearlyExpenseTotal,
+    yearlyBudget,
+    categoryBreakdown,
+    transactions: yearlyTxs
+  };
+}
+
+/**
  * Convert transactions into a safe RFC-4180 CSV string.
  */
 export function transactionsToCSV(transactions, customCategories = []) {
@@ -282,10 +338,10 @@ export function transactionsToCSV(transactions, customCategories = []) {
     return str;
   };
 
-  const rows = [["Date", "Type", "Category", "Amount (INR)", "Note"]];
+  const rows = [["Date", "Type", "Scope", "Category", "Amount (INR)", "Note"]];
   for (const tx of transactions) {
     const cat = getCategoryById(tx.categoryId, customCategories);
-    rows.push([tx.date, tx.type, cat.name, tx.amount, tx.note || ""]);
+    rows.push([tx.date, tx.type, tx.scope || "monthly", cat.name, tx.amount, tx.note || ""]);
   }
   return rows.map((row) => row.map(escape).join(",")).join("\n");
 }
@@ -318,6 +374,7 @@ export function validateImportData(payload) {
   );
   const rawBudgets = payload.budgets && typeof payload.budgets === "object" ? payload.budgets : {};
   const overall = Math.max(0, Number(rawBudgets.overall) || 0);
+  const yearly = Math.max(0, Number(rawBudgets.yearly) || 0);
   const categories = {};
 
   if (rawBudgets.categories && typeof rawBudgets.categories === "object") {
@@ -332,7 +389,7 @@ export function validateImportData(payload) {
   return {
     customCategories,
     transactions,
-    budgets: { overall: Math.round(overall), categories }
+    budgets: { overall: Math.round(overall), yearly: Math.round(yearly), categories }
   };
 }
 
@@ -353,6 +410,7 @@ export function buildSampleData(monthKey) {
 
   const sampleBudgets = {
     overall: 40000,
+    yearly: 0,
     categories: {
       rent: 18000,
       groceries: 7000,
@@ -473,6 +531,7 @@ export function csvToTransactions(csvText, customCategories = []) {
   const headers = rows[0].map((h) => h.toLowerCase());
   const dateIdx = headers.findIndex((h) => h.includes("date"));
   const typeIdx = headers.findIndex((h) => h.includes("type"));
+  const scopeIdx = headers.findIndex((h) => h.includes("scope"));
   const catIdx = headers.findIndex((h) => h.includes("category"));
   const amountIdx = headers.findIndex((h) => h.includes("amount"));
   const noteIdx = headers.findIndex((h) => h.includes("note"));
@@ -486,6 +545,8 @@ export function csvToTransactions(csvText, customCategories = []) {
     const cols = rows[i];
     const rawType = typeIdx !== -1 ? String(cols[typeIdx] || "").toLowerCase() : "expense";
     const type = rawType === "income" ? "income" : "expense";
+    const rawScope = scopeIdx !== -1 ? String(cols[scopeIdx] || "").toLowerCase() : "monthly";
+    const scope = type === "expense" && rawScope === "yearly" ? "yearly" : "monthly";
     const rawAmount = String(cols[amountIdx] || "").replace(/[₹,\s]/g, "");
     const categoryId = resolveCategoryId(catIdx !== -1 ? cols[catIdx] : "", type, customCategories);
     const date = String(cols[dateIdx] || "").trim();
@@ -493,7 +554,7 @@ export function csvToTransactions(csvText, customCategories = []) {
 
     try {
       const tx = createTransaction(
-        { type, amount: rawAmount, categoryId, date, note },
+        { type, scope, amount: rawAmount, categoryId, date, note },
         `csv_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
         customCategories
       );
@@ -510,7 +571,8 @@ export function csvToTransactions(csvText, customCategories = []) {
  * Merge imported transactions into existing ones while skipping exact duplicates.
  */
 export function mergeTransactions(existing, incoming) {
-  const signature = (tx) => `${tx.date}|${tx.type}|${tx.categoryId}|${tx.amount}|${tx.note || ""}`;
+  const signature = (tx) =>
+    `${tx.date}|${tx.type}|${tx.scope || "monthly"}|${tx.categoryId}|${tx.amount}|${tx.note || ""}`;
   const seen = new Set(existing.map(signature));
   const merged = [...existing];
   let added = 0;

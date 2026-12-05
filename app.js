@@ -1,6 +1,7 @@
 import {
   buildSampleData,
   computeMonthlySummary,
+  computeYearlySummary,
   createCustomCategory,
   createTransaction,
   csvToTransactions,
@@ -26,7 +27,7 @@ const CATEGORY_EMOJI_PRESETS = ["☕", "🏋️", "✈️", "🐶", "🎓", "�
 
 const state = {
   transactions: [],
-  budgets: { overall: 0, categories: {} },
+  budgets: { overall: 0, yearly: 0, categories: {} },
   customCategories: [],
   privacy: { pinRecord: null, lockOnOpen: false, hideIncome: false },
   incomeUnlocked: false,
@@ -35,6 +36,7 @@ const state = {
   activeTab: "overview",
   txFilters: { type: "all", categoryId: "all", query: "" },
   modalTxType: "expense",
+  modalTxScope: "monthly",
   modalCategoryId: "food",
   newCatType: "expense"
 };
@@ -67,6 +69,12 @@ const els = {
   overallStatus: document.getElementById("overall-budget-status"),
   categoryBreakdownList: document.getElementById("category-breakdown-list"),
   recentTransactionsList: document.getElementById("recent-transactions-list"),
+  yearlyCardTitle: document.getElementById("yearly-card-title"),
+  yearlyTotalAmount: document.getElementById("yearly-total-amount"),
+  yearlyBudgetLimit: document.getElementById("yearly-budget-limit"),
+  yearlyBudgetBar: document.getElementById("yearly-budget-bar"),
+  yearlyBudgetStatus: document.getElementById("yearly-budget-status"),
+  yearlyTransactionsList: document.getElementById("yearly-transactions-list"),
 
   // Transactions
   txSearch: document.getElementById("tx-search-input"),
@@ -77,6 +85,8 @@ const els = {
 
   // Budgets
   budgetsOverallSummary: document.getElementById("budgets-overall-summary"),
+  budgetsYearlyHeading: document.getElementById("budgets-yearly-heading"),
+  budgetsYearlySummary: document.getElementById("budgets-yearly-summary"),
   budgetCategoriesList: document.getElementById("budget-categories-list"),
 
   // Transaction modal
@@ -84,6 +94,8 @@ const els = {
   txModalTitle: document.getElementById("tx-modal-title"),
   txForm: document.getElementById("tx-form"),
   txEditId: document.getElementById("tx-edit-id"),
+  txScopeField: document.getElementById("tx-scope-field"),
+  txScopeHint: document.getElementById("tx-scope-hint"),
   txAmount: document.getElementById("tx-amount"),
   txCategoryGrid: document.getElementById("tx-category-grid"),
   txDate: document.getElementById("tx-date"),
@@ -262,6 +274,12 @@ function createTransactionRow(tx) {
   const title = document.createElement("div");
   title.className = "tx-title";
   title.textContent = tx.note || cat.name;
+  if (tx.scope === "yearly") {
+    const badge = document.createElement("span");
+    badge.className = "yearly-badge";
+    badge.textContent = "Yearly";
+    title.append(badge);
+  }
 
   const meta = document.createElement("div");
   meta.className = "tx-meta";
@@ -376,34 +394,74 @@ function renderOverview(summary) {
   }
 }
 
+function renderYearlyOverview(yearlySummary) {
+  els.yearlyCardTitle.textContent = `Yearly Expenses (${yearlySummary.yearKey})`;
+  els.yearlyTotalAmount.textContent = formatINR(yearlySummary.yearlyExpenseTotal);
+
+  const yb = yearlySummary.yearlyBudget;
+  if (yb.limit > 0) {
+    els.yearlyBudgetLimit.textContent = `Limit: ${formatINR(yb.limit)}`;
+    els.yearlyBudgetBar.style.width = `${Math.min(100, yb.percentUsed)}%`;
+    els.yearlyBudgetBar.className = `progress-fill ${yb.status === "over" ? "over" : yb.status === "warning" ? "warning" : ""}`;
+    if (yb.remaining >= 0) {
+      els.yearlyBudgetStatus.textContent = `${formatINR(yb.remaining)} remaining for ${yearlySummary.yearKey} (${yb.percentUsed}% used).`;
+    } else {
+      els.yearlyBudgetStatus.textContent = `Over yearly limit by ${formatINR(Math.abs(yb.remaining))} (${yb.percentUsed}% used).`;
+    }
+  } else {
+    els.yearlyBudgetLimit.textContent = "No yearly limit set";
+    els.yearlyBudgetBar.style.width = "0%";
+    els.yearlyBudgetBar.className = "progress-fill";
+    els.yearlyBudgetStatus.textContent = "Separate from monthly expenses — ideal for annual bills, insurance, or trips.";
+  }
+
+  if (yearlySummary.transactions.length === 0) {
+    renderEmptyState(els.yearlyTransactionsList, `No yearly expenses logged for ${yearlySummary.yearKey}. Tap + Add to log one.`);
+  } else {
+    els.yearlyTransactionsList.replaceChildren(...yearlySummary.transactions.map(createTransactionRow));
+  }
+}
+
 function renderTransactionsTab() {
+  const isYearlyFilter = state.txFilters.type === "yearly";
   const filtered = filterTransactions(state.transactions, {
-    monthKey: state.currentMonthKey,
+    monthKey: isYearlyFilter ? null : state.currentMonthKey,
+    yearKey: isYearlyFilter ? state.currentMonthKey.slice(0, 4) : null,
     customCategories: state.customCategories,
     ...state.txFilters
   });
 
   els.txCountHeading.textContent = `${filtered.length} ${filtered.length === 1 ? "Entry" : "Entries"}`;
   const net = filtered.reduce((acc, tx) => acc + (tx.type === "income" ? tx.amount : -tx.amount), 0);
-  if (isIncomeHidden() && state.txFilters.type !== "expense") {
+  if (isIncomeHidden() && state.txFilters.type !== "expense" && state.txFilters.type !== "yearly") {
     els.txFilteredTotal.textContent = "Net: ₹••••";
   } else {
     els.txFilteredTotal.textContent = `Net: ${formatINR(net)}`;
   }
 
   if (filtered.length === 0) {
-    renderEmptyState(els.allTransactionsList, "No matching transactions for this month.");
+    renderEmptyState(
+      els.allTransactionsList,
+      isYearlyFilter ? "No yearly expenses for this year." : "No matching transactions for this month."
+    );
   } else {
     els.allTransactionsList.replaceChildren(...filtered.map(createTransactionRow));
   }
 }
 
-function renderBudgetsTab(summary) {
+function renderBudgetsTab(summary, yearlySummary) {
   const overall = state.budgets.overall || 0;
   els.budgetsOverallSummary.textContent =
     overall > 0
       ? `Current monthly limit: ${formatINR(overall)} (${formatINR(summary.expenseTotal)} spent so far).`
       : "No overall monthly limit set yet.";
+
+  const yearlyLimit = state.budgets.yearly || 0;
+  els.budgetsYearlyHeading.textContent = `Yearly Expense Limit (${yearlySummary.yearKey})`;
+  els.budgetsYearlySummary.textContent =
+    yearlyLimit > 0
+      ? `Current yearly limit: ${formatINR(yearlyLimit)} (${formatINR(yearlySummary.yearlyExpenseTotal)} spent in ${yearlySummary.yearKey}).`
+      : `No yearly expense limit set for ${yearlySummary.yearKey} yet.`;
 
   const nodes = summary.categoryBreakdown.map((item) => {
     const row = document.createElement("button");
@@ -529,15 +587,23 @@ function renderPrivacySettings() {
 function renderAll() {
   els.monthLabel.textContent = formatMonthLabel(state.currentMonthKey);
   populateCategoryFilter();
+  const yearKey = state.currentMonthKey.slice(0, 4);
   const summary = computeMonthlySummary(
     state.transactions,
     state.budgets,
     state.currentMonthKey,
     state.customCategories
   );
+  const yearlySummary = computeYearlySummary(
+    state.transactions,
+    state.budgets,
+    yearKey,
+    state.customCategories
+  );
   renderOverview(summary);
+  renderYearlyOverview(yearlySummary);
   renderTransactionsTab();
-  renderBudgetsTab(summary);
+  renderBudgetsTab(summary, yearlySummary);
   renderCustomCategoriesSettings();
   renderPrivacySettings();
 }
@@ -571,15 +637,27 @@ function renderModalCategories() {
   els.txCategoryGrid.replaceChildren(...chips);
 }
 
+function setModalTxScope(scope) {
+  state.modalTxScope = scope === "yearly" ? "yearly" : "monthly";
+  document.querySelectorAll("[data-tx-scope]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.txScope === state.modalTxScope);
+  });
+  els.txScopeHint.classList.toggle("hidden", state.modalTxScope !== "yearly");
+}
+
 function setModalTxType(type) {
   state.modalTxType = type;
   document.querySelectorAll("[data-tx-type]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.txType === type);
   });
+  els.txScopeField.classList.toggle("hidden", type !== "expense");
+  if (type !== "expense") {
+    setModalTxScope("monthly");
+  }
   renderModalCategories();
 }
 
-function openTxModal(existingTx = null) {
+function openTxModal(existingTx = null, defaultScope = "monthly") {
   els.txFormError.classList.add("hidden");
   if (existingTx) {
     els.txModalTitle.textContent = "Edit Transaction";
@@ -589,15 +667,17 @@ function openTxModal(existingTx = null) {
     els.txNote.value = existingTx.note || "";
     state.modalCategoryId = existingTx.categoryId;
     setModalTxType(existingTx.type);
+    setModalTxScope(existingTx.scope === "yearly" ? "yearly" : "monthly");
     els.deleteTxBtn.classList.remove("hidden");
   } else {
-    els.txModalTitle.textContent = "Add Transaction";
+    els.txModalTitle.textContent = defaultScope === "yearly" ? "Add Yearly Expense" : "Add Transaction";
     els.txEditId.value = "";
     els.txAmount.value = "";
     els.txDate.value = getTodayDateString();
     els.txNote.value = "";
     state.modalCategoryId = "food";
     setModalTxType("expense");
+    setModalTxScope(defaultScope);
     els.deleteTxBtn.classList.add("hidden");
   }
   els.txModal.classList.remove("hidden");
@@ -615,6 +695,10 @@ function openBudgetModal(targetKey) {
     els.budgetModalTitle.textContent = "Overall Monthly Budget";
     els.budgetModalDesc.textContent = "Set your total monthly spending limit in ₹ (enter 0 to remove).";
     els.budgetLimitInput.value = state.budgets.overall || "";
+  } else if (targetKey === "yearly") {
+    els.budgetModalTitle.textContent = "Yearly Expense Limit";
+    els.budgetModalDesc.textContent = "Set your annual limit for yearly-only expenses in ₹ (enter 0 to remove).";
+    els.budgetLimitInput.value = state.budgets.yearly || "";
   } else {
     const cat = getCategoryById(targetKey, state.customCategories);
     els.budgetModalTitle.textContent = `${cat.emoji} ${cat.name} Budget`;
@@ -859,7 +943,8 @@ function attachEvents() {
   });
 
   // Modals
-  document.getElementById("open-add-tx-btn").addEventListener("click", () => openTxModal(null));
+  document.getElementById("open-add-tx-btn").addEventListener("click", () => openTxModal(null, "monthly"));
+  document.getElementById("add-yearly-tx-btn").addEventListener("click", () => openTxModal(null, "yearly"));
   document.getElementById("close-tx-modal-btn").addEventListener("click", closeTxModal);
   els.txModal.addEventListener("click", (e) => {
     if (e.target === els.txModal) closeTxModal();
@@ -867,6 +952,9 @@ function attachEvents() {
 
   document.querySelectorAll("[data-tx-type]").forEach((btn) => {
     btn.addEventListener("click", () => setModalTxType(btn.dataset.txType));
+  });
+  document.querySelectorAll("[data-tx-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => setModalTxScope(btn.dataset.txScope));
   });
 
   els.txForm.addEventListener("submit", (e) => {
@@ -877,6 +965,7 @@ function attachEvents() {
       const tx = createTransaction(
         {
           type: state.modalTxType,
+          scope: state.modalTxScope,
           amount: els.txAmount.value,
           categoryId: state.modalCategoryId,
           date: els.txDate.value,
@@ -954,6 +1043,8 @@ function attachEvents() {
   // Budget Modal
   document.getElementById("edit-overall-budget-btn").addEventListener("click", () => openBudgetModal("overall"));
   document.getElementById("budgets-edit-overall-btn").addEventListener("click", () => openBudgetModal("overall"));
+  document.getElementById("edit-yearly-budget-btn").addEventListener("click", () => openBudgetModal("yearly"));
+  document.getElementById("budgets-edit-yearly-btn").addEventListener("click", () => openBudgetModal("yearly"));
   document.getElementById("close-budget-modal-btn").addEventListener("click", closeBudgetModal);
   els.budgetModal.addEventListener("click", (e) => {
     if (e.target === els.budgetModal) closeBudgetModal();
@@ -965,6 +1056,8 @@ function attachEvents() {
     const limit = Math.max(0, Math.round(Number(els.budgetLimitInput.value) || 0));
     if (key === "overall") {
       state.budgets.overall = limit;
+    } else if (key === "yearly") {
+      state.budgets.yearly = limit;
     } else if (limit > 0) {
       state.budgets.categories[key] = limit;
     } else {

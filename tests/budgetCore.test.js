@@ -4,6 +4,7 @@ import {
   buildSampleData,
   CATEGORIES,
   computeMonthlySummary,
+  computeYearlySummary,
   createCustomCategory,
   createTransaction,
   csvToTransactions,
@@ -102,7 +103,7 @@ test("transactionsToCSV escapes commas and quotes properly", () => {
   const csv = transactionsToCSV([
     createTransaction({ type: "expense", amount: 250, categoryId: "food", date: "2026-12-05", note: 'Tea, "chai"' }, "1")
   ]);
-  assert.match(csv, /^Date,Type,Category,Amount \(INR\),Note\n/);
+  assert.match(csv, /^Date,Type,Scope,Category,Amount \(INR\),Note\n/);
   assert.match(csv, /"Tea, ""chai"""/);
 });
 
@@ -208,4 +209,35 @@ test("custom categories work across transactions, budgets, CSV, and JSON backups
   assert.equal(backup.customCategories.length, 1);
   assert.equal(backup.budgets.categories[customCat.id], 500);
   assert.equal(getAllCategories(backup.customCategories).some((c) => c.id === customCat.id), true);
+});
+
+test("yearly expenses are excluded from monthly totals and tracked in yearly summary", () => {
+  const txs = [
+    createTransaction({ type: "income", amount: 60000, categoryId: "salary", date: "2026-12-01" }, "y1"),
+    createTransaction({ type: "expense", scope: "monthly", amount: 5000, categoryId: "food", date: "2026-12-05" }, "y2"),
+    createTransaction({ type: "expense", scope: "yearly", amount: 18000, categoryId: "health", date: "2026-12-05", note: "Annual insurance" }, "y3"),
+    createTransaction({ type: "expense", scope: "yearly", amount: 12000, categoryId: "transport", date: "2026-03-10", note: "Car service" }, "y4"),
+    createTransaction({ type: "expense", scope: "yearly", amount: 9000, categoryId: "other_expense", date: "2025-11-01" }, "y5")
+  ];
+
+  const budgets = { overall: 20000, yearly: 35000, categories: { health: 2000 } };
+  const monthly = computeMonthlySummary(txs, budgets, "2026-12");
+  assert.equal(monthly.expenseTotal, 5000);
+  assert.equal(monthly.netBalance, 55000);
+  const monthlyHealth = monthly.categoryBreakdown.find((c) => c.category.id === "health");
+  assert.equal(monthlyHealth.spent, 0);
+
+  const yearly = computeYearlySummary(txs, budgets, "2026");
+  assert.equal(yearly.yearlyExpenseTotal, 30000);
+  assert.equal(yearly.transactions.length, 2);
+  assert.equal(yearly.yearlyBudget.status, "warning");
+  assert.equal(yearly.yearlyBudget.remaining, 5000);
+
+  const csv = transactionsToCSV(txs);
+  const restored = csvToTransactions(csv);
+  const restoredYearly = restored.filter((t) => t.scope === "yearly");
+  assert.equal(restoredYearly.length, 3);
+
+  const backup = validateImportData({ transactions: txs, budgets });
+  assert.equal(backup.budgets.yearly, 35000);
 });
