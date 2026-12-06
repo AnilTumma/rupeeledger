@@ -1,7 +1,8 @@
-const CACHE_NAME = "rupeeledger-v11";
+const CACHE_NAME = "rupeeledger-v12";
 const ASSETS = [
   "./",
   "./index.html",
+  "./privacy.html",
   "./styles.css",
   "./app.js",
   "./appConfig.js",
@@ -10,7 +11,9 @@ const ASSETS = [
   "./manifest.webmanifest",
   "./icons/apple-touch-icon.png",
   "./icons/icon-192.png",
-  "./icons/icon-512.png"
+  "./icons/icon-512.png",
+  "./icons/icon-192-maskable.png",
+  "./icons/icon-512-maskable.png"
 ];
 
 self.addEventListener("install", (event) => {
