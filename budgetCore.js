@@ -398,6 +398,16 @@ export function validateImportData(payload) {
           return acc;
         }, [])
       : [],
+    savingsGoals: Array.isArray(payload.savingsGoals)
+      ? payload.savingsGoals.reduce((acc, item) => {
+          try {
+            acc.push(createSavingsGoal(item, item?.id || null));
+          } catch {
+            // Skip invalid savings goal entries in backup
+          }
+          return acc;
+        }, [])
+      : [],
     transactions,
     budgets: { overall: Math.round(overall), yearly: Math.round(yearly), categories },
     updatedAt: Number.isFinite(Number(payload.updatedAt)) ? Number(payload.updatedAt) : 0
@@ -753,7 +763,8 @@ export function decideSyncAction(localState, remoteState) {
   const localHasData =
     (localState?.transactions?.length || 0) > 0 ||
     (localState?.customCategories?.length || 0) > 0 ||
-    (localState?.recurringTemplates?.length || 0) > 0;
+    (localState?.recurringTemplates?.length || 0) > 0 ||
+    (localState?.savingsGoals?.length || 0) > 0;
 
   if (!remoteState) {
     return localHasData ? "push" : "noop";
@@ -762,7 +773,8 @@ export function decideSyncAction(localState, remoteState) {
   const remoteHasData =
     (remoteState.transactions?.length || 0) > 0 ||
     (remoteState.customCategories?.length || 0) > 0 ||
-    (remoteState.recurringTemplates?.length || 0) > 0;
+    (remoteState.recurringTemplates?.length || 0) > 0 ||
+    (remoteState.savingsGoals?.length || 0) > 0;
 
   if (!localHasData && remoteHasData) return "pull";
   if (localHasData && !remoteHasData) return "push";
@@ -808,9 +820,26 @@ export function mergeCloudStates(localState, remoteState) {
     ...(newerBudgets?.categories || {})
   };
 
+  const goals = [...(localState?.savingsGoals || [])];
+  const goalMap = new Map(goals.map((g) => [g.id, g]));
+  for (const rg of remoteState?.savingsGoals || []) {
+    const existing = goalMap.get(rg.id);
+    if (!existing) {
+      const nameDup = goals.some((g) => g.name.toLowerCase() === rg.name.toLowerCase());
+      if (!nameDup) {
+        goals.push(rg);
+        goalMap.set(rg.id, rg);
+      }
+    } else if (remoteTs > localTs) {
+      const idx = goals.findIndex((g) => g.id === rg.id);
+      if (idx !== -1) goals[idx] = rg;
+    }
+  }
+
   return {
     customCategories: baseCategories,
     recurringTemplates: templates,
+    savingsGoals: goals,
     transactions: txMerged.transactions,
     budgets: {
       overall: Number(newerBudgets?.overall || olderBudgets?.overall || 0),
@@ -818,5 +847,129 @@ export function mergeCloudStates(localState, remoteState) {
       categories: mergedCategoriesBudget
     },
     updatedAt: Math.max(localTs, remoteTs, Date.now())
+  };
+}
+
+const DONUT_COLORS = ["#0f766e", "#059669", "#f59e0b", "#3b82f6", "#8b5cf6", "#64748b"];
+
+/**
+ * Compute donut chart slices from monthly expense category breakdown.
+ */
+export function computeCategoryDonutData(categoryBreakdown = [], maxSlices = 5) {
+  const positive = categoryBreakdown.filter((item) => Number(item?.spent) > 0);
+  const totalSpent = Math.round(positive.reduce((sum, item) => sum + item.spent, 0) * 100) / 100;
+  if (totalSpent <= 0) return [];
+
+  const limit = Math.max(1, Number(maxSlices) || 5);
+  const slices = [];
+
+  if (positive.length <= limit + 1) {
+    for (let i = 0; i < positive.length; i++) {
+      const item = positive[i];
+      slices.push({
+        id: item.category.id,
+        name: item.category.name,
+        emoji: item.category.emoji,
+        spent: item.spent,
+        percent: Math.round((item.spent / totalSpent) * 100),
+        color: DONUT_COLORS[i % DONUT_COLORS.length]
+      });
+    }
+    return slices;
+  }
+
+  for (let i = 0; i < limit; i++) {
+    const item = positive[i];
+    slices.push({
+      id: item.category.id,
+      name: item.category.name,
+      emoji: item.category.emoji,
+      spent: item.spent,
+      percent: Math.round((item.spent / totalSpent) * 100),
+      color: DONUT_COLORS[i % DONUT_COLORS.length]
+    });
+  }
+
+  const otherSpent =
+    Math.round(positive.slice(limit).reduce((sum, item) => sum + item.spent, 0) * 100) / 100;
+  slices.push({
+    id: "other_slice",
+    name: "Others",
+    emoji: "📦",
+    spent: otherSpent,
+    percent: Math.round((otherSpent / totalSpent) * 100),
+    color: DONUT_COLORS[limit % DONUT_COLORS.length]
+  });
+
+  return slices;
+}
+
+/**
+ * Validate and normalize a savings goal object.
+ */
+export function createSavingsGoal(input, existingId = null) {
+  const name = typeof input?.name === "string" ? input.name.trim().replace(/\s+/g, " ") : "";
+  if (!name || name.length > 36) {
+    throw new Error("Goal name must be between 1 and 36 characters.");
+  }
+
+  const targetAmount = Math.round(Number(input?.targetAmount) * 100) / 100;
+  if (!Number.isFinite(targetAmount) || targetAmount <= 0) {
+    throw new Error("Please enter a target amount greater than ₹0.");
+  }
+
+  const rawSaved = input?.savedAmount === "" || input?.savedAmount == null ? 0 : Number(input.savedAmount);
+  const savedAmount = Math.round(rawSaved * 100) / 100;
+  if (!Number.isFinite(savedAmount) || savedAmount < 0) {
+    throw new Error("Saved amount cannot be negative.");
+  }
+
+  const rawDate = typeof input?.targetDate === "string" ? input.targetDate.trim() : "";
+  if (rawDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    throw new Error("Please choose a valid target date.");
+  }
+
+  const rawEmoji = typeof input?.emoji === "string" ? input.emoji.trim() : "";
+  const emoji = rawEmoji ? Array.from(rawEmoji).slice(0, 2).join("") : "🎯";
+  const id = existingId || `goal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  return {
+    id,
+    name,
+    emoji,
+    targetAmount,
+    savedAmount,
+    targetDate: rawDate
+  };
+}
+
+/**
+ * Compute completion percentage and remaining amount for a savings goal.
+ */
+export function evaluateSavingsGoal(goal) {
+  const target = Number(goal?.targetAmount) || 0;
+  const saved = Number(goal?.savedAmount) || 0;
+  if (target <= 0) return { percent: 0, remaining: 0, completed: false };
+  const percent = Math.min(100, Math.round((saved / target) * 100));
+  const remaining = Math.max(0, Math.round((target - saved) * 100) / 100);
+  return {
+    percent,
+    remaining,
+    completed: saved >= target
+  };
+}
+
+/**
+ * Add or subtract a contribution amount to a savings goal.
+ */
+export function updateSavingsGoalContribution(goal, deltaAmount) {
+  const delta = Math.round(Number(deltaAmount) * 100) / 100;
+  if (!Number.isFinite(delta) || delta === 0) {
+    throw new Error("Please enter a valid contribution amount.");
+  }
+  const nextSaved = Math.max(0, Math.round(((Number(goal?.savedAmount) || 0) + delta) * 100) / 100);
+  return {
+    ...goal,
+    savedAmount: nextSaved
   };
 }

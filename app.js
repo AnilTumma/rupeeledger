@@ -1,14 +1,17 @@
 import {
   applyRecurringTemplatesForMonth,
   buildSampleData,
+  computeCategoryDonutData,
   computeMonthlySummary,
   computeMonthlyTrend,
   computeYearlySummary,
   createCustomCategory,
   createRecurringTemplate,
+  createSavingsGoal,
   createTransaction,
   csvToTransactions,
   decideSyncAction,
+  evaluateSavingsGoal,
   filterTransactions,
   formatINR,
   formatMonthLabel,
@@ -22,6 +25,7 @@ import {
   mergeTransactions,
   shiftMonthKey,
   transactionsToCSV,
+  updateSavingsGoalContribution,
   validateImportData,
   verifyPin
 } from "./budgetCore.js";
@@ -41,12 +45,14 @@ const GOOGLE_CLIENT_OVERRIDE_KEY = "rupeeledger_google_client_id_v1";
 const BACKUP_META_KEY = "rupeeledger_backup_meta_v1";
 const INSTALL_DISMISSED_KEY = "rupeeledger_install_dismissed_v1";
 const CATEGORY_EMOJI_PRESETS = ["☕", "🏋️", "✈️", "🐶", "🎓", "💡", "🧾", "🎁", "💼", "🏷️"];
+const GOAL_EMOJI_PRESETS = ["🎯", "🛟", "✈️", "💻", "🏠", "🚗", "💍", "📚"];
 
 const state = {
   transactions: [],
   budgets: { overall: 0, yearly: 0, categories: {} },
   customCategories: [],
   recurringTemplates: [],
+  savingsGoals: [],
   updatedAt: 0,
   lastBackupAt: null,
   backupBannerDismissed: false,
@@ -103,6 +109,10 @@ const els = {
   trendIncomeLegend: document.getElementById("trend-income-legend"),
   trendChart: document.getElementById("trend-chart"),
   trendSummaryText: document.getElementById("trend-summary-text"),
+  savingsGoalsList: document.getElementById("savings-goals-list"),
+  categoryDonutWrap: document.getElementById("category-donut-wrap"),
+  categoryDonutChart: document.getElementById("category-donut-chart"),
+  categoryDonutLegend: document.getElementById("category-donut-legend"),
   categoryBreakdownList: document.getElementById("category-breakdown-list"),
   recentTransactionsList: document.getElementById("recent-transactions-list"),
   yearlyCardTitle: document.getElementById("yearly-card-title"),
@@ -199,6 +209,26 @@ const els = {
   authError: document.getElementById("auth-error"),
   authGoogleSigninBtn: document.getElementById("auth-google-signin-btn"),
 
+  // Savings Goal Modals
+  goalModal: document.getElementById("goal-modal"),
+  goalModalTitle: document.getElementById("goal-modal-title"),
+  goalForm: document.getElementById("goal-form"),
+  goalEditId: document.getElementById("goal-edit-id"),
+  goalNameInput: document.getElementById("goal-name-input"),
+  goalEmojiInput: document.getElementById("goal-emoji-input"),
+  goalEmojiPresets: document.getElementById("goal-emoji-presets"),
+  goalTargetInput: document.getElementById("goal-target-input"),
+  goalSavedInput: document.getElementById("goal-saved-input"),
+  goalDateInput: document.getElementById("goal-date-input"),
+  goalFormError: document.getElementById("goal-form-error"),
+  deleteGoalBtn: document.getElementById("delete-goal-btn"),
+  goalContributeModal: document.getElementById("goal-contribute-modal"),
+  goalContributeForm: document.getElementById("goal-contribute-form"),
+  goalContributeId: document.getElementById("goal-contribute-id"),
+  goalContributeDesc: document.getElementById("goal-contribute-desc"),
+  goalContributeAmount: document.getElementById("goal-contribute-amount"),
+  goalContributeError: document.getElementById("goal-contribute-error"),
+
   // Recurring modal
   recurringModal: document.getElementById("recurring-modal"),
   recurringForm: document.getElementById("recurring-form"),
@@ -250,6 +280,7 @@ function getSyncPayload() {
   return {
     customCategories: state.customCategories,
     recurringTemplates: state.recurringTemplates,
+    savingsGoals: state.savingsGoals,
     transactions: state.transactions,
     budgets: state.budgets,
     updatedAt: state.updatedAt
@@ -265,6 +296,7 @@ function loadState() {
       state.budgets = parsed.budgets;
       state.customCategories = parsed.customCategories || [];
       state.recurringTemplates = parsed.recurringTemplates || [];
+      state.savingsGoals = parsed.savingsGoals || [];
       state.updatedAt = parsed.updatedAt || 0;
     }
   } catch {
@@ -272,6 +304,7 @@ function loadState() {
     state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
     state.recurringTemplates = [];
+    state.savingsGoals = [];
     state.updatedAt = 0;
   }
   try {
@@ -489,6 +522,77 @@ function renderOverview(summary) {
     els.overallBar.style.width = "0%";
     els.overallBar.className = "progress-fill";
     els.overallStatus.textContent = 'Tap "Set limit" to track your monthly spending target.';
+  }
+
+  // Category Donut Chart
+  const donutSlices = computeCategoryDonutData(summary.categoryBreakdown);
+  if (donutSlices.length === 0) {
+    els.categoryDonutWrap.classList.add("hidden");
+  } else {
+    els.categoryDonutWrap.classList.remove("hidden");
+    const radius = 46;
+    const circumference = 2 * Math.PI * radius;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 120 120");
+    svg.setAttribute("class", "donut-svg");
+
+    const bgTrack = document.createElementNS(svgNS, "circle");
+    bgTrack.setAttribute("cx", "60");
+    bgTrack.setAttribute("cy", "60");
+    bgTrack.setAttribute("r", String(radius));
+    bgTrack.setAttribute("fill", "none");
+    bgTrack.setAttribute("stroke", "#e8efec");
+    bgTrack.setAttribute("stroke-width", "16");
+    svg.append(bgTrack);
+
+    let offset = 0;
+    for (const slice of donutSlices) {
+      const len = (slice.spent / summary.expenseTotal) * circumference;
+      const seg = document.createElementNS(svgNS, "circle");
+      seg.setAttribute("cx", "60");
+      seg.setAttribute("cy", "60");
+      seg.setAttribute("r", String(radius));
+      seg.setAttribute("fill", "none");
+      seg.setAttribute("stroke", slice.color);
+      seg.setAttribute("stroke-width", "16");
+      seg.setAttribute("stroke-dasharray", `${len} ${circumference}`);
+      seg.setAttribute("stroke-dashoffset", String(-offset));
+      svg.append(seg);
+      offset += len;
+    }
+
+    const center = document.createElement("div");
+    center.className = "donut-center";
+    const centerAmt = document.createElement("span");
+    centerAmt.className = "donut-center-amount";
+    centerAmt.textContent = formatINR(summary.expenseTotal);
+    const centerLbl = document.createElement("span");
+    centerLbl.className = "donut-center-label";
+    centerLbl.textContent = "Spent";
+    center.append(centerAmt, centerLbl);
+
+    els.categoryDonutChart.replaceChildren(svg, center);
+
+    const legendNodes = donutSlices.map((slice) => {
+      const row = document.createElement("div");
+      row.className = "donut-legend-row";
+      const left = document.createElement("span");
+      left.className = "donut-legend-left";
+      const dot = document.createElement("i");
+      dot.className = "dot";
+      dot.style.background = slice.color;
+      const text = document.createElement("span");
+      text.textContent = `${slice.emoji} ${slice.name}`;
+      left.append(dot, text);
+
+      const pct = document.createElement("span");
+      pct.className = "donut-legend-pct";
+      pct.textContent = `${slice.percent}%`;
+      row.append(left, pct);
+      return row;
+    });
+    els.categoryDonutLegend.replaceChildren(...legendNodes);
   }
 
   // Category Breakdown (show categories with spending or a budget)
@@ -974,6 +1078,7 @@ function renderAll() {
     state.customCategories
   );
   renderOverview(summary);
+  renderSavingsGoals();
   renderTrendChart();
   renderYearlyOverview(yearlySummary);
   renderTransactionsTab();
@@ -1199,11 +1304,137 @@ function downloadJsonBackup() {
 function applyRemoteState(remoteState) {
   state.customCategories = remoteState.customCategories || [];
   state.recurringTemplates = remoteState.recurringTemplates || [];
+  state.savingsGoals = remoteState.savingsGoals || [];
   state.transactions = remoteState.transactions || [];
   state.budgets = remoteState.budgets || { overall: 0, yearly: 0, categories: {} };
   state.updatedAt = remoteState.updatedAt || Date.now();
   saveState({ skipCloud: true, touchTimestamp: false });
   renderAll();
+}
+
+// Savings Goals UI & Modals
+function renderSavingsGoals() {
+  if (state.savingsGoals.length === 0) {
+    renderEmptyState(
+      els.savingsGoalsList,
+      "No savings goals yet. Tap + New Goal to track targets like an Emergency Fund."
+    );
+    return;
+  }
+
+  const nodes = state.savingsGoals.map((goal) => {
+    const prog = evaluateSavingsGoal(goal);
+    const card = document.createElement("div");
+    card.className = "goal-card-row";
+
+    const header = document.createElement("div");
+    header.className = "goal-header";
+
+    const info = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "category-title";
+    title.textContent = `${goal.emoji} ${goal.name}`;
+    if (prog.completed) {
+      const done = document.createElement("span");
+      done.className = "goal-done-badge";
+      done.textContent = "Reached!";
+      title.append(done);
+    }
+
+    const sub = document.createElement("div");
+    sub.className = "goal-sub";
+    const datePart = goal.targetDate ? ` · Target ${formatDisplayDate(goal.targetDate)}` : "";
+    sub.textContent = `${formatINR(goal.savedAmount)} of ${formatINR(goal.targetAmount)} (${prog.percent}%)${datePart}`;
+    info.append(title, sub);
+
+    const actions = document.createElement("div");
+    actions.className = "goal-actions";
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "mini-primary-btn";
+    addBtn.textContent = "+ ₹";
+    addBtn.addEventListener("click", () => openGoalContributeModal(goal));
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "mini-outline-btn";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openGoalModal(goal));
+
+    actions.append(addBtn, editBtn);
+    header.append(info, actions);
+
+    const track = document.createElement("div");
+    track.className = "progress-track";
+    const fill = document.createElement("div");
+    fill.className = "progress-fill";
+    fill.style.width = `${prog.percent}%`;
+    track.append(fill);
+
+    card.append(header, track);
+    return card;
+  });
+
+  els.savingsGoalsList.replaceChildren(...nodes);
+}
+
+function renderGoalEmojiPresets() {
+  const current = els.goalEmojiInput.value.trim();
+  const btns = GOAL_EMOJI_PRESETS.map((emoji) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `emoji-btn ${current === emoji ? "selected" : ""}`;
+    btn.textContent = emoji;
+    btn.addEventListener("click", () => {
+      els.goalEmojiInput.value = emoji;
+      renderGoalEmojiPresets();
+    });
+    return btn;
+  });
+  els.goalEmojiPresets.replaceChildren(...btns);
+}
+
+function openGoalModal(existingGoal = null) {
+  els.goalFormError.classList.add("hidden");
+  if (existingGoal) {
+    els.goalModalTitle.textContent = "Edit Savings Goal";
+    els.goalEditId.value = existingGoal.id;
+    els.goalNameInput.value = existingGoal.name;
+    els.goalEmojiInput.value = existingGoal.emoji || "🎯";
+    els.goalTargetInput.value = existingGoal.targetAmount;
+    els.goalSavedInput.value = existingGoal.savedAmount;
+    els.goalDateInput.value = existingGoal.targetDate || "";
+    els.deleteGoalBtn.classList.remove("hidden");
+  } else {
+    els.goalModalTitle.textContent = "New Savings Goal";
+    els.goalEditId.value = "";
+    els.goalNameInput.value = "";
+    els.goalEmojiInput.value = "🎯";
+    els.goalTargetInput.value = "";
+    els.goalSavedInput.value = "0";
+    els.goalDateInput.value = "";
+    els.deleteGoalBtn.classList.add("hidden");
+  }
+  renderGoalEmojiPresets();
+  els.goalModal.classList.remove("hidden");
+  setTimeout(() => els.goalNameInput.focus(), 50);
+}
+
+function closeGoalModal() {
+  els.goalModal.classList.add("hidden");
+}
+
+function openGoalContributeModal(goal) {
+  els.goalContributeError.classList.add("hidden");
+  els.goalContributeId.value = goal.id;
+  els.goalContributeDesc.textContent = `${goal.emoji} ${goal.name}: ${formatINR(goal.savedAmount)} of ${formatINR(goal.targetAmount)} saved.`;
+  els.goalContributeAmount.value = "";
+  els.goalContributeModal.classList.remove("hidden");
+  setTimeout(() => els.goalContributeAmount.focus(), 50);
+}
+
+function closeGoalContributeModal() {
+  els.goalContributeModal.classList.add("hidden");
 }
 
 async function syncWithActiveCloudAccount({ mode = "auto", silent = false } = {}) {
@@ -1828,6 +2059,81 @@ function attachEvents() {
     renderCloudSettings();
   });
 
+  // Savings Goal Modals
+  document.getElementById("add-goal-btn").addEventListener("click", () => openGoalModal(null));
+  document.getElementById("close-goal-modal-btn").addEventListener("click", closeGoalModal);
+  els.goalModal.addEventListener("click", (e) => {
+    if (e.target === els.goalModal) closeGoalModal();
+  });
+  els.goalEmojiInput.addEventListener("input", renderGoalEmojiPresets);
+
+  els.goalForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    try {
+      const editId = els.goalEditId.value || null;
+      const goal = createSavingsGoal(
+        {
+          name: els.goalNameInput.value,
+          emoji: els.goalEmojiInput.value,
+          targetAmount: els.goalTargetInput.value,
+          savedAmount: els.goalSavedInput.value,
+          targetDate: els.goalDateInput.value
+        },
+        editId
+      );
+      if (editId) {
+        state.savingsGoals = state.savingsGoals.map((g) => (g.id === editId ? goal : g));
+        showToast("Goal updated");
+      } else {
+        state.savingsGoals.push(goal);
+        showToast("Savings goal added");
+      }
+      saveState();
+      closeGoalModal();
+      renderAll();
+    } catch (err) {
+      els.goalFormError.textContent = err.message;
+      els.goalFormError.classList.remove("hidden");
+    }
+  });
+
+  els.deleteGoalBtn.addEventListener("click", () => {
+    const editId = els.goalEditId.value;
+    if (!editId) return;
+    state.savingsGoals = state.savingsGoals.filter((g) => g.id !== editId);
+    saveState();
+    closeGoalModal();
+    renderAll();
+    showToast("Goal deleted");
+  });
+
+  document.getElementById("close-goal-contribute-btn").addEventListener("click", closeGoalContributeModal);
+  els.goalContributeModal.addEventListener("click", (e) => {
+    if (e.target === els.goalContributeModal) closeGoalContributeModal();
+  });
+  document.querySelectorAll("[data-quick-add]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      els.goalContributeAmount.value = btn.dataset.quickAdd;
+    });
+  });
+  els.goalContributeForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    try {
+      const goalId = els.goalContributeId.value;
+      const target = state.savingsGoals.find((g) => g.id === goalId);
+      if (!target) return;
+      const updated = updateSavingsGoalContribution(target, els.goalContributeAmount.value);
+      state.savingsGoals = state.savingsGoals.map((g) => (g.id === goalId ? updated : g));
+      saveState();
+      closeGoalContributeModal();
+      renderAll();
+      showToast(`Updated "${updated.name}"`);
+    } catch (err) {
+      els.goalContributeError.textContent = err.message;
+      els.goalContributeError.classList.remove("hidden");
+    }
+  });
+
   // Recurring Templates Modal & Actions
   document.getElementById("add-recurring-btn").addEventListener("click", openRecurringModal);
   document.getElementById("close-recurring-modal-btn").addEventListener("click", closeRecurringModal);
@@ -2063,6 +2369,7 @@ function attachEvents() {
     state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
     state.recurringTemplates = [];
+    state.savingsGoals = [];
     state.privacy = { pinRecord: null, lockOnOpen: false, hideIncome: false };
     state.incomeUnlocked = false;
     saveState();
@@ -2186,6 +2493,7 @@ function attachEvents() {
       const validated = validateImportData(JSON.parse(text));
       state.customCategories = validated.customCategories || [];
       state.recurringTemplates = validated.recurringTemplates || [];
+      state.savingsGoals = validated.savingsGoals || [];
       state.transactions = validated.transactions;
       state.budgets = validated.budgets;
       saveState();
@@ -2214,6 +2522,7 @@ function attachEvents() {
     state.budgets = { overall: 0, yearly: 0, categories: {} };
     state.customCategories = [];
     state.recurringTemplates = [];
+    state.savingsGoals = [];
     saveState();
     renderAll();
     showToast("All data cleared");

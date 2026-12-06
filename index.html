@@ -140,11 +140,24 @@
           <p class="helper-text" id="trend-summary-text"></p>
         </div>
 
+        <!-- Savings Goals Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Savings Goals</h2>
+            <button type="button" class="link-btn" id="add-goal-btn">+ New Goal</button>
+          </div>
+          <div id="savings-goals-list" class="stack-list"></div>
+        </div>
+
         <!-- Category Spending Breakdown -->
         <div class="card">
           <div class="card-header">
             <h2>Spending by Category</h2>
             <button type="button" class="link-btn" id="goto-budgets-btn">Manage</button>
+          </div>
+          <div id="category-donut-wrap" class="donut-wrap hidden">
+            <div class="donut-svg-box" id="category-donut-chart" aria-label="Monthly spending chart"></div>
+            <div class="donut-legend" id="category-donut-legend"></div>
           </div>
           <div id="category-breakdown-list" class="stack-list"></div>
         </div>
@@ -744,6 +757,92 @@
         </button>
         <button type="button" class="link-btn" id="auth-other-cloud-btn">Or connect GitHub / Supabase / Firebase</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Savings Goal Modal -->
+  <div class="modal-backdrop hidden" id="goal-modal" role="dialog" aria-modal="true" aria-labelledby="goal-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="goal-modal-title">New Savings Goal</h2>
+        <button type="button" class="text-btn" id="close-goal-modal-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="goal-form" class="modal-form">
+        <input type="hidden" id="goal-edit-id" value="" />
+        <label class="field">
+          <span class="field-label">Goal Name</span>
+          <input type="text" id="goal-name-input" maxlength="36" placeholder="e.g. Emergency Fund, Vacation" required />
+        </label>
+
+        <div class="field">
+          <span class="field-label">Icon (tap or type emoji)</span>
+          <div class="emoji-picker-row">
+            <input type="text" id="goal-emoji-input" class="emoji-input" maxlength="4" value="🎯" aria-label="Goal emoji" />
+            <div id="goal-emoji-presets" class="emoji-presets"></div>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">Target Amount (₹)</span>
+            <div class="amount-input-wrap">
+              <span class="currency-prefix">₹</span>
+              <input type="number" id="goal-target-input" inputmode="decimal" step="1" min="1" placeholder="100000" required />
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">Saved So Far (₹)</span>
+            <div class="amount-input-wrap">
+              <span class="currency-prefix">₹</span>
+              <input type="number" id="goal-saved-input" inputmode="decimal" step="1" min="0" placeholder="0" />
+            </div>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">Target Date (optional)</span>
+          <input type="date" id="goal-date-input" />
+        </label>
+
+        <p class="form-error hidden" id="goal-form-error"></p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-danger-outline hidden" id="delete-goal-btn">Delete</button>
+          <button type="submit" class="btn btn-primary">Save Goal</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Quick Add Money to Savings Goal Modal -->
+  <div class="modal-backdrop hidden" id="goal-contribute-modal" role="dialog" aria-modal="true" aria-labelledby="goal-contribute-title">
+    <div class="modal-sheet">
+      <div class="modal-handle"></div>
+      <div class="modal-header">
+        <h2 id="goal-contribute-title">Add to Savings Goal</h2>
+        <button type="button" class="text-btn" id="close-goal-contribute-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="goal-contribute-form" class="modal-form">
+        <input type="hidden" id="goal-contribute-id" value="" />
+        <p class="helper-text" id="goal-contribute-desc">Add money toward your goal.</p>
+        <div class="quick-amount-row">
+          <button type="button" class="mini-outline-btn" data-quick-add="500">+₹500</button>
+          <button type="button" class="mini-outline-btn" data-quick-add="1000">+₹1,000</button>
+          <button type="button" class="mini-outline-btn" data-quick-add="5000">+₹5,000</button>
+        </div>
+        <label class="field">
+          <span class="field-label">Amount to Add (₹)</span>
+          <div class="amount-input-wrap">
+            <span class="currency-prefix">₹</span>
+            <input type="number" id="goal-contribute-amount" inputmode="decimal" step="1" min="1" placeholder="1000" required />
+          </div>
+        </label>
+        <p class="form-error hidden" id="goal-contribute-error"></p>
+        <div class="modal-actions">
+          <button type="submit" class="btn btn-primary">Add Contribution</button>
+        </div>
+      </form>
     </div>
   </div>
 

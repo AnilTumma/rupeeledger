@@ -4,15 +4,18 @@ import {
   applyRecurringTemplatesForMonth,
   buildSampleData,
   CATEGORIES,
+  computeCategoryDonutData,
   computeMonthlySummary,
   computeMonthlyTrend,
   computeYearlySummary,
   createCustomCategory,
   createRecurringTemplate,
+  createSavingsGoal,
   createTransaction,
   csvToTransactions,
   decideSyncAction,
   evaluateBudgetProgress,
+  evaluateSavingsGoal,
   filterTransactions,
   formatINR,
   getAllCategories,
@@ -24,6 +27,7 @@ import {
   mergeTransactions,
   shiftMonthKey,
   transactionsToCSV,
+  updateSavingsGoalContribution,
   validateImportData,
   verifyPin
 } from "../budgetCore.js";
@@ -466,4 +470,60 @@ test("cloudSync Google Drive adapter pushes and pulls via visible RupeeLedger fo
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("computeCategoryDonutData slices top categories and groups remainder into Others", () => {
+  const breakdown = [
+    { category: { id: "c1", name: "Rent", emoji: "🏠" }, spent: 15000 },
+    { category: { id: "c2", name: "Food", emoji: "🍽️" }, spent: 5000 },
+    { category: { id: "c3", name: "Groceries", emoji: "🛒" }, spent: 4000 },
+    { category: { id: "c4", name: "Transport", emoji: "🚇" }, spent: 2000 },
+    { category: { id: "c5", name: "Shopping", emoji: "🛍️" }, spent: 1500 },
+    { category: { id: "c6", name: "Health", emoji: "🩺" }, spent: 1000 },
+    { category: { id: "c7", name: "Entertainment", emoji: "🎬" }, spent: 500 },
+    { category: { id: "c8", name: "Empty", emoji: "📦" }, spent: 0 }
+  ];
+
+  const slices = computeCategoryDonutData(breakdown, 5);
+  assert.equal(slices.length, 6);
+  assert.equal(slices[0].name, "Rent");
+  assert.equal(slices[5].name, "Others");
+  assert.equal(slices[5].spent, 1500);
+  assert.deepEqual(computeCategoryDonutData([]), []);
+});
+
+test("savings goals validate, track progress, accept contributions, and sync cleanly", () => {
+  const goal = createSavingsGoal({
+    name: "  Emergency Fund  ",
+    emoji: "🛟",
+    targetAmount: 100000,
+    savedAmount: 25000,
+    targetDate: "2027-06-01"
+  }, "goal_1");
+
+  assert.equal(goal.name, "Emergency Fund");
+  assert.equal(evaluateSavingsGoal(goal).percent, 25);
+  assert.equal(evaluateSavingsGoal(goal).remaining, 75000);
+  assert.equal(evaluateSavingsGoal(goal).completed, false);
+
+  const updated = updateSavingsGoalContribution(goal, 75000);
+  assert.equal(updated.savedAmount, 100000);
+  assert.equal(evaluateSavingsGoal(updated).completed, true);
+
+  assert.throws(() => createSavingsGoal({ name: "", targetAmount: 1000 }));
+  assert.throws(() => createSavingsGoal({ name: "Trip", targetAmount: 0 }));
+
+  const backup = validateImportData({
+    savingsGoals: [updated],
+    transactions: [],
+    budgets: { overall: 10000 }
+  });
+  assert.equal(backup.savingsGoals.length, 1);
+  assert.equal(backup.savingsGoals[0].name, "Emergency Fund");
+
+  const merged = mergeCloudStates(
+    { savingsGoals: [goal], transactions: [], updatedAt: 10 },
+    { savingsGoals: [createSavingsGoal({ name: "Laptop", targetAmount: 80000 }, "goal_2")], transactions: [], updatedAt: 20 }
+  );
+  assert.equal(merged.savingsGoals.length, 2);
 });
